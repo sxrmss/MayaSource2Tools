@@ -1,6 +1,6 @@
-"""Source2 Tools for Maya - plug-in entry point (API 1.0 file translators + menu).
+"""Source2 Tools for Maya - plug-in entry point (API 1.0 file translators + Source2 menu + shelf).
 
-Registers (unique names, no clash with lol_maya):
+Registers (unique names, so they don't clash with other installed translators):
     "Source2 DMX"  .dmx  import + export
     "Source SMD"   .smd  import + export
     "Source1 MDL"  .mdl  import only
@@ -200,6 +200,11 @@ def initializePlugin(mobject):
         menu.build_menu()
     except Exception:
         om1.MGlobal.displayWarning("[Source2] menu not built: %s" % traceback.format_exc().splitlines()[-1])
+    try:
+        from source2_tools.ui import shelf
+        shelf.build_when_ready()
+    except Exception:
+        om1.MGlobal.displayWarning("[Source2] shelf not built: %s" % traceback.format_exc().splitlines()[-1])
 
 
 def uninitializePlugin(mobject):
@@ -207,6 +212,16 @@ def uninitializePlugin(mobject):
     try:
         from source2_tools.ui import menu
         menu.remove_menu()
+    except Exception:
+        pass
+    try:
+        from source2_tools.ui import shelf
+        shelf.remove_shelf()
+    except Exception:
+        pass
+    try:
+        from source2_tools.ui import windows
+        windows.close_all()
     except Exception:
         pass
     try:

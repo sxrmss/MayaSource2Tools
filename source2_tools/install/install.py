@@ -94,8 +94,9 @@ def uninstall_files(modules_dir=None):
     return removed
 
 
-def install_in_maya(mode=None):
-    """Install from inside Maya: files, sys.path, load plug-in, autoload."""
+def install_in_maya(mode=None, shelf=True):
+    """Install from inside Maya: files, sys.path, load plug-in, autoload, and (``shelf=True``) the Source2 shelf
+    tab saved as a real shelf file (``shelf_Source2.mel``) that the user can customise."""
     from maya import cmds
     import maya.api.OpenMaya as om
     if mode is None:
@@ -126,6 +127,13 @@ def install_in_maya(mode=None):
     if not cmds.about(batch=True):
         cmds.confirmDialog(title="Source2 Tools", message=msg, button=["OK"])
     return mod_file
+
+
+def uninstall_shelf():
+    """Inside Maya: remove the Source2 shelf tab and its saved shelf file."""
+    from source2_tools.ui import shelf as s2shelf
+    s2shelf.remove_shelf()
+    return s2shelf.delete_shelf_file()
 
 
 def _plugin_known():

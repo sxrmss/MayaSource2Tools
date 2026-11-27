@@ -13,7 +13,12 @@ global proc source2_tools_dropInstall()
     string $dir = `dirname $melFile`;
     string $py = `substituteAllString ($dir + "/install.py") "\\" "/"`;
     $py = `substituteAllString $py "'" "\\'"`;
-    string $cmd = "import runpy; runpy.run_path('" + $py + "')['install_in_maya']()";
+    string $ans = `confirmDialog -title "Source2 Tools" -icon "question"
+        -message "Install the Source2 shelf tab too?\n(icon buttons in workflow order; saved as a normal shelf you can customise)"
+        -button "Install shelf" -button "Skip shelf" -defaultButton "Install shelf" -cancelButton "Skip shelf"
+        -dismissString "Skip shelf"`;
+    string $shelfFlag = ($ans == "Install shelf") ? "True" : "False";
+    string $cmd = "import runpy; runpy.run_path('" + $py + "')['install_in_maya'](None, " + $shelfFlag + ")";
     if (catch(`python($cmd)`)) {
         warning "Source2 Tools: installation failed, see the Script Editor for details.";
     }

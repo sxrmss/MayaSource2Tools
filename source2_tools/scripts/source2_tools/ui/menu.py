@@ -81,8 +81,8 @@ def import_model_file():
 
 
 def import_hero():
-    from . import panel
-    panel.show_panel(tab="Model Swap")
+    from . import commands
+    commands.import_hero_picker()
 
 
 def _with_progress(title, fn):
@@ -154,8 +154,8 @@ def swap_validate():
     issues = hw.validate_swap(sg)
     _msg("validation: " + "; ".join("[%s] %s" % (s.upper(), m) for s, m, _c in issues))
     if not cmds.about(batch=True):
-        from . import panel
-        panel.show_validation(issues)
+        from . import windows
+        windows.show_validation(issues)
     return issues
 
 
@@ -241,19 +241,19 @@ def validate_selection():
     issues = validate.validate_meshes()
     _msg("validation:\n" + validate.format_issues(issues))
     if not cmds.about(batch=True):
-        from . import panel
-        panel.show_validation(issues)
+        from . import windows
+        windows.show_validation(issues)
     return issues
 
 
 def build_mod():
-    from . import panel
-    panel.show_panel(tab="Model Swap")
+    from . import commands
+    commands.build_window()
 
 
 def settings():
-    from . import panel
-    panel.show_panel(tab="Setup")
+    from . import commands
+    commands.settings()
 
 
 def about():
@@ -266,35 +266,59 @@ def _item(label, fn, parent):
     return cmds.menuItem(label=label, command=_guard(fn), parent=parent)
 
 
+def _shelf_item(btn, parent):
+    """Menu entry for a shelf button (+ its right-click options as a submenu)."""
+    from . import shelf
+    cmds.menuItem(label=btn.label, annotation=btn.tip, command=shelf.statement(btn.cmd), sourceType="python",
+                  parent=parent, image=shelf.icon_ref(btn.name))
+    if btn.options:
+        sub = cmds.menuItem(label=btn.label + " options", subMenu=True, parent=parent)
+        shelf.add_options_menu(sub, btn.options)
+
+
+def rig_window():
+    from . import commands
+    commands.rig_window()
+
+
+def rebuild_shelf():
+    from . import shelf
+    shelf.build_shelf(force=True, select=True)
+
+
+def save_shelf():
+    from . import shelf
+    p = shelf.save_shelf_file()
+    _msg("shelf saved to %s (customise it like any shelf)" % p)
+
+
 def build_menu():
-    """Create the main menu; no-op in batch/standalone mode.  Returns the menu name or None."""
+    """Create the main menu (same groups / order as the shelf); no-op in batch/standalone mode."""
     if cmds.about(batch=True):
         return None
+    from . import shelf
     remove_menu()
     m = cmds.menu(MENU_NAME, label=LABEL, parent=MAIN_WINDOW, tearOff=True)
-    sub = cmds.menuItem(label="Import", subMenu=True, parent=m, tearOff=True)
-    _item("Hero from Deadlock...", import_hero, sub)
-    _item("DMX / SMD / MDL file...", import_model_file, sub)
-    sub = cmds.menuItem(label="Model Swap", subMenu=True, parent=m, tearOff=True)
-    _item("1. Import hero...", import_hero, sub)
-    _item("2. Import custom model (auto-fit)...", swap_import_custom, sub)
+    for group, buttons in shelf.LAYOUT:
+        cmds.menuItem(divider=True, dividerLabel=group, parent=m)
+        for b in buttons:
+            _shelf_item(b, m)
+    cmds.menuItem(divider=True, dividerLabel="Export", parent=m)
+    _item("Export DMX...", export_dmx, m)
+    cmds.menuItem(divider=True, parent=m)
+    sub = cmds.menuItem(label="Advanced", subMenu=True, parent=m, tearOff=True)
+    _item("Import DMX / SMD / MDL file (as authored)...", import_model_file, sub)
+    _item("Rig & Weights window", rig_window, sub)
     _item("2. Use selected meshes as custom model", swap_use_selected, sub)
-    _item("3. Match pose and retarget weights", swap_retarget, sub)
-    _item("4. Validate swap", swap_validate, sub)
-    _item("5. Build mod...", build_mod, sub)
-    sub = cmds.menuItem(label="Export", subMenu=True, parent=m, tearOff=True)
-    _item("Export DMX...", export_dmx, sub)
-    sub = cmds.menuItem(label="Skin", subMenu=True, parent=m, tearOff=True)
-    _item("Bind to hero skeleton", bind_to_hero, sub)
-    _item("Retarget weights by bone map", retarget_weights, sub)
+    _item("3. One-step fit skeleton and retarget (wizard)", swap_retarget, sub)
+    _item("Bind to hero skeleton (selection)", bind_to_hero, sub)
+    _item("Retarget weights by bone map (selection)", retarget_weights, sub)
     _item("Copy weights from hero mesh", copy_weights_from_hero, sub)
     _item("Prune to 4 influences", prune_to_4, sub)
-    _item("Go to bind pose", go_to_bind_pose, sub)
-    cmds.menuItem(divider=True, parent=m)
-    _item("Validate", validate_selection, m)
-    cmds.menuItem(divider=True, parent=m)
-    _item("Settings...", settings, m)
-    _item("About", about, m)
+    _item("Go to bind pose (selection)", go_to_bind_pose, sub)
+    _item("Rebuild Source2 shelf", rebuild_shelf, sub)
+    _item("Save Source2 shelf as a shelf file", save_shelf, sub)
+    _item("About", about, sub)
     return m
 
 

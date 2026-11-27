@@ -786,6 +786,7 @@ class ReviewFixTests(unittest.TestCase):
 
 
 from textures_tests import TexturesTests  # noqa: E402
+from shelf_tests import ShelfDescriptionTests, CommandTests, HelperBoneTests, IconScriptTests  # noqa: E402
 
 
 if __name__ == "__main__":
@@ -796,7 +797,8 @@ if __name__ == "__main__":
     loader = unittest.TestLoader()
     suite = unittest.TestSuite()
     for cls in (ConvertTests, RoundTripTests, SkinToolTests, ValidateTests, MaterialsExportTests, HeroWorkflowTests,
-                PanelTests, PluginTests, InstallTests, GravesTests, ReviewFixTests, AnimTests, TexturesTests, RigTests):
+                PanelTests, PluginTests, InstallTests, GravesTests, ReviewFixTests, AnimTests, TexturesTests, RigTests,
+                ShelfDescriptionTests, CommandTests, HelperBoneTests, IconScriptTests):
         for name in loader.getTestCaseNames(cls):
             if not pats or any(p in "%s.%s" % (cls.__name__, name) for p in pats):
                 suite.addTest(cls(name))
