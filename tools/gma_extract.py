@@ -31,8 +31,9 @@ def extract(path, out):
             entries.append((fname, size))
         for fname, size in entries:
             data = f.read(size)
-            dst = os.path.normpath(os.path.join(out, fname))
-            if not dst.startswith(os.path.normpath(out)):
+            root = os.path.normcase(os.path.abspath(out))
+            dst = os.path.abspath(os.path.join(out, fname))
+            if os.path.isabs(fname) or os.path.commonpath([root, os.path.normcase(dst)]) != root:
                 raise ValueError("unsafe path in archive: " + fname)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             with open(dst, "wb") as o:
