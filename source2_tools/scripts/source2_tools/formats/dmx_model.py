@@ -477,8 +477,10 @@ def _write_mesh(scene, mesh, nbones):
         vd.set("normal$0", "vector3_array", vals)
         vd.set("normal$0Indices", "int_array", idx)
         fmt.append("normal$0")
-    for k, (_n, uvs) in enumerate(mesh.extra_uvs.items(), start=1):
+    k = 0
+    for _n, uvs in mesh.extra_uvs.items():
         if len(uvs) == ncorners:
+            k += 1
             add_uv("texcoord$%d" % k, uvs)
     if skin is not None:
         flat_i, flat_w = [], []

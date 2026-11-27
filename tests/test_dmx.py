@@ -287,3 +287,15 @@ def test_python39_syntax():
     for fn in ("dmx.py", "dmx_model.py"):
         with open(os.path.join(base, fn), encoding="utf-8") as fh:
             ast.parse(fh.read(), feature_version=(3, 9))
+
+
+def test_extra_uv_streams_numbered_without_gaps(tmp_path):
+    sc = make_scene()
+    m = sc.meshes[0]
+    m.extra_uvs = {"skipped": [], "a": [(0.1, 0.2)] * 3, "b": [(0.3, 0.4)] * 3}   # first has wrong length
+    p = str(tmp_path / "uv.dmx")
+    dmx_model.save_scene(sc, p, encoding="keyvalues2")
+    out = dmx_model.load_scene(p).meshes[0]
+    assert list(out.extra_uvs) == ["texcoord$1", "texcoord$2"]
+    assert out.extra_uvs["texcoord$1"][0] == pytest.approx((0.1, 0.2))
+    assert out.extra_uvs["texcoord$2"][0] == pytest.approx((0.3, 0.4))

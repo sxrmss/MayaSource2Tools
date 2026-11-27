@@ -188,19 +188,44 @@ def _material_info(shader, sg_name):
     return name, path
 
 
+def skin_input_shape(skin):
+    """Full path of the mesh shape feeding ``skin`` (the intermediate Orig shape), found by walking the
+    ``inputGeometry`` connections upstream from the skinCluster (through blendShape/tweak/groupParts nodes).
+    Returns None when no upstream mesh exists.  Uses real connections, never short names."""
+    cur = skin
+    for _ in range(64):
+        src = None
+        for attr in ("input[0].inputGeometry", "inputGeometry"):
+            try:
+                sl = om.MSelectionList()
+                sl.add("%s.%s" % (cur, attr))
+                plug = sl.getPlug(0)
+            except Exception:
+                continue
+            s = plug.source()
+            if not s.isNull:
+                src = s.node()
+                break
+        if src is None:
+            return None
+        if src.hasFn(om.MFn.kMesh):
+            try:
+                return om.MDagPath.getAPathTo(src).fullPathName()
+            except Exception:
+                return None
+        cur = om.MFnDependencyNode(src).name()
+    return None
+
+
 def _export_mesh(shape, skin, infl_to_bone, opts, scene, use_orig, warnings):
     """Return scene.Mesh (Maya space -> Source space) for one mesh shape."""
     tpath = cmds.listRelatives(shape, parent=True, fullPath=True)[0]
     mesh_name = tpath.split("|")[-1]
     src_shape = shape
     if use_orig and skin:
-        orig = None
-        for h in cmds.listHistory(shape, pruneDagObjects=False) or []:
-            if cmds.nodeType(h) == "mesh" and h != shape.split("|")[-1]:
-                orig = h
-                break
+        orig = skin_input_shape(skin)
         if orig:
-            src_shape = cmds.ls(orig, long=True)[0]
+            src_shape = orig
     dp = sel_path(src_shape)
     fn = om.MFnMesh(dp)
     world = dp.inclusiveMatrix() if not use_orig else sel_path(tpath).inclusiveMatrix()
@@ -220,9 +245,18 @@ def _export_mesh(shape, skin, infl_to_bone, opts, scene, use_orig, warnings):
     n_counts, n_ids = fn.getNormalIds()
     nrm_arr = fn.getNormals(om.MSpace.kObject)
     # uvs
-    uv_set = fn.currentUVSetName()
-    u_arr, v_arr = fn.getUVs(uv_set) if fn.numUVs(uv_set) else ([], [])
-    uv_counts, uv_ids = fn.getAssignedUVs(uv_set) if len(u_arr) else ([0] * nface, [])
+    # UV0 = map1 (or the first set); every other non-empty set goes to extra_uvs in set order
+    set_names = [n for n in fn.getUVSetNames() if fn.numUVs(n)]
+    primary = "map1" if "map1" in set_names else (set_names[0] if set_names else None)
+    ordered = ([primary] if primary else []) + [n for n in set_names if n != primary]
+    uv_data = []
+    for sname in ordered:
+        ua, va = fn.getUVs(sname)
+        cnt, ids = fn.getAssignedUVs(sname)
+        uv_data.append((ua, va, cnt, ids))
+    uv_pos_list = [0] * len(uv_data)
+    extra_names = ordered[1:]
+    extra_lists = [[] for _ in extra_names]
 
     # material per face
     shaders, face_sg = fn.getConnectedShaders(0)
@@ -239,17 +273,20 @@ def _export_mesh(shape, skin, infl_to_bone, opts, scene, use_orig, warnings):
     faces, f_mats, normals, uvs = [], [], [], []
     corner = 0
     tri_pos = 0
-    uv_pos = 0
     for f in range(nface):
         n = face_counts[f]
         fverts = list(face_conn[corner:corner + n])
         # local corner ids for each corner of this polygon
         cnorm = [nrm_arr[n_ids[corner + k]] for k in range(n)]
-        if len(u_arr) and uv_counts[f] == n:
-            cuv = [(u_arr[uv_ids[uv_pos + k]], v_arr[uv_ids[uv_pos + k]]) for k in range(n)]
-        else:
-            cuv = [(0.0, 0.0)] * n
-        uv_pos += uv_counts[f]
+        cuvs = []
+        for si, (ua, va, cnt, ids) in enumerate(uv_data):
+            up = uv_pos_list[si]
+            if cnt[f] == n:
+                cuvs.append([(ua[ids[up + k]], va[ids[up + k]]) for k in range(n)])
+            else:
+                cuvs.append([(0.0, 0.0)] * n)
+            uv_pos_list[si] = up + cnt[f]
+        cuv = cuvs[0] if cuvs else [(0.0, 0.0)] * n
         sg_i = face_sg[f]
         if 0 <= sg_i < len(mat_for_sg):
             mi = mat_for_sg[sg_i]
@@ -283,10 +320,14 @@ def _export_mesh(shape, skin, infl_to_bone, opts, scene, use_orig, warnings):
                     nv.normalize()
                 normals.append(convert.normal_to_source((nv.x, nv.y, nv.z)))
                 uvs.append(cuv[k])
+                for ei in range(len(extra_lists)):
+                    extra_lists[ei].append(cuvs[ei + 1][k])
         corner += n
 
     mesh = S.Mesh(name=mesh_name, positions=positions, faces=faces, face_materials=f_mats,
                   normals=normals, uvs=uvs)
+    for nm, lst in zip(extra_names, extra_lists):
+        mesh.extra_uvs[nm] = lst
 
     # weights
     if skin:

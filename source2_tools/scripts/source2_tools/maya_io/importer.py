@@ -65,15 +65,24 @@ def _set_str_attr(node, attr, value):
 
 
 def get_s2_name(joint):
-    """Original (Source) bone name of a joint: ``s2_name`` attr or the short node name."""
+    """Original (Source) bone name of a joint.
+
+    The ``s2_name`` attribute is only trusted while it still matches the node's current short name
+    (``s2_name_node``, recorded at import, equals the short name; legacy scenes: ``maya_name(s2_name)``
+    equals it); a duplicated or renamed joint keeps a stale attribute, so then the current node name wins.
+    """
+    short = joint.split("|")[-1].split(":")[-1]
     try:
         if cmds.attributeQuery("s2_name", node=joint, exists=True):
             v = cmds.getAttr(joint + ".s2_name")
-            if v:
+            if v and cmds.attributeQuery("s2_name_node", node=joint, exists=True):
+                if cmds.getAttr(joint + ".s2_name_node") == short:
+                    return v
+            elif v and maya_name(v, "joint") == short:
                 return v
     except Exception:
         pass
-    return joint.split("|")[-1].split(":")[-1]
+    return short
 
 
 # --------------------------------------------------------------------------- joints
@@ -124,6 +133,8 @@ def create_joints(skeleton, parent_obj=None, merge=False, merge_root=None):
         new_idx.append(i)
     for i in new_idx:
         _set_str_attr(paths[i], "s2_name", skeleton.bones[i].name)
+        # node name at creation: lets get_s2_name tell a stale copy (duplicate/rename) from a name Maya made unique
+        _set_str_attr(paths[i], "s2_name_node", paths[i].split("|")[-1])
     return paths
 
 
@@ -287,7 +298,7 @@ def set_all_weights(skin_name, mesh_path, flat, n_inf, nv):
     try:
         sfn.setWeights(spath, all_verts_component(nv), mask, om.MDoubleArray(flat), False)
     finally:
-        cmds.setAttr(skin_name + ".normalizeWeights", prev if prev else 1)
+        cmds.setAttr(skin_name + ".normalizeWeights", prev)
 
 
 def bind_skin(mesh_transform, joint_paths, mesh, bone_to_joint, opts):

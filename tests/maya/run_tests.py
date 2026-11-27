@@ -677,6 +677,83 @@ class GravesTests(unittest.TestCase):
         root = res["joints"][0]
         print("  hero root joint:", root, cmds.xform(root, q=True, ws=True, t=True))
 
+# ------------------------------------------------------------------------------------ review fixes
+class ReviewFixTests(unittest.TestCase):
+    def setUp(self):
+        new_scene()
+
+    def _two_copies(self):
+        a = importer.import_scene(synth.make_scene(), {"name": "ca"})
+        b = importer.import_scene(synth.make_scene(), {"name": "cb"})
+        return a, b
+
+    def test_orig_shape_uses_skin_input_not_short_name(self):
+        sc = synth.make_scene()
+        a, b = self._two_copies()
+        for g, res in (("ca", a), ("cb", b)):
+            sh = cmds.listRelatives(res["meshes"][0], shapes=True, noIntermediate=True, fullPath=True)[0]
+            self.assertEqual(sh.split("|")[-1], "bodyShape")     # same short name in both copies
+            orig = exporter.skin_input_shape(exporter.find_skin_cluster(sh))
+            self.assertTrue(orig and cmds.getAttr(orig + ".intermediateObject"), orig)
+            self.assertTrue(orig.startswith("|" + g + "|"), orig)
+        # pose copy b only
+        cmds.rotate(0, 0, 45, b["joints"][1], relative=True, objectSpace=True)
+        cmds.select(b["meshes"][0])
+        out = exporter.export_scene(options={"selection": True})
+        for p, q in zip(sc.meshes[0].positions, out.meshes[0].positions):
+            self.assertTrue(approx(p, q, 1e-3), (p, q))
+
+    def test_orig_shape_walks_past_blendshape(self):
+        res = importer.import_scene(synth.make_scene(), {})
+        tr = res["meshes"][0]
+        tgt = cmds.duplicate(tr, name="tgtMesh")[0]
+        sh = cmds.listRelatives(tr, shapes=True, noIntermediate=True, fullPath=True)[0]
+        skin = exporter.find_skin_cluster(sh)
+        cmds.blendShape(tgt, tr, before=True)
+        orig = exporter.skin_input_shape(skin)
+        self.assertTrue(orig and cmds.getAttr(orig + ".intermediateObject"), orig)
+        self.assertEqual(cmds.listRelatives(orig, parent=True, fullPath=True),
+                         cmds.listRelatives(sh, parent=True, fullPath=True))
+
+    def test_s2_name_ignored_for_duplicate_and_rename(self):
+        res = importer.import_scene(synth.make_scene(), {})
+        j = res["joints"]
+        self.assertEqual(importer.get_s2_name(j[0]), "ValveBiped.Bip01_Pelvis")
+        sp = cmds.rename(j[1], "spine_renamed")
+        self.assertEqual(importer.get_s2_name(sp), "spine_renamed")
+        dup = cmds.duplicate(cmds.ls(j[0], long=True)[0], renameChildren=True)[0]
+        self.assertEqual(importer.get_s2_name(dup), dup.split("|")[-1])
+        self.assertNotEqual(importer.get_s2_name(dup), "ValveBiped.Bip01_Pelvis")
+
+    def test_s2_name_kept_when_maya_uniquifies_on_second_import(self):
+        a = importer.import_scene(synth.make_scene(), {"group": False})
+        b = importer.import_scene(synth.make_scene(), {"group": False})
+        self.assertNotEqual(a["joints"][0].split("|")[-1], b["joints"][0].split("|")[-1])
+        self.assertEqual(importer.get_s2_name(b["joints"][0]), "ValveBiped.Bip01_Pelvis")
+
+    def test_export_all_uv_sets(self):
+        sc = synth.make_scene()
+        sc.meshes[0].extra_uvs = {"texcoord$1": [(0.1 * i, 0.2) for i in range(8)]}
+        res = importer.import_scene(sc, {})
+        shape = cmds.listRelatives(res["meshes"][0], shapes=True, noIntermediate=True, fullPath=True)[0]
+        # make a different set current: UV0 must still come from map1
+        cmds.polyUVSet(shape, currentUVSet=True, uvSet="texcoord_1")
+        out = exporter.export_scene(options={"selection": False})
+        m = out.meshes[0]
+        self.assertEqual(list(m.extra_uvs), ["texcoord_1"])
+        key = lambda uv: (round(uv[0], 4), round(uv[1], 4))  # noqa: E731
+        self.assertEqual({key(u) for u in m.uvs}, {key(u) for u in sc.meshes[0].uvs})
+        self.assertEqual(len(m.extra_uvs["texcoord_1"]), len(m.uvs))
+        self.assertEqual({round(u[0], 3) for u in m.extra_uvs["texcoord_1"]} <= {round(0.1 * i, 3) for i in range(8)}, True)
+
+    def test_set_all_weights_restores_normalize_off(self):
+        res = importer.import_scene(synth.make_scene(), {})
+        skin = res["skins"][0] if isinstance(res["skins"][0], str) else res["skins"][0][0]
+        for v in (0, 1):
+            cmds.setAttr(skin + ".normalizeWeights", v)
+            importer.set_all_weights(skin, res["meshes"][0], [1.0, 0.0, 0.0] * 6, 3, 6)
+            self.assertEqual(cmds.getAttr(skin + ".normalizeWeights"), v)
+
 
 if __name__ == "__main__":
     argv = [a for a in sys.argv[1:] if a.startswith("-")]
@@ -684,7 +761,7 @@ if __name__ == "__main__":
     loader = unittest.TestLoader()
     suite = unittest.TestSuite()
     for cls in (ConvertTests, RoundTripTests, SkinToolTests, ValidateTests, MaterialsExportTests, HeroWorkflowTests,
-                PanelTests, PluginTests, InstallTests, GravesTests):
+                PanelTests, PluginTests, InstallTests, GravesTests, ReviewFixTests):
         for name in loader.getTestCaseNames(cls):
             if not pats or any(p in "%s.%s" % (cls.__name__, name) for p in pats):
                 suite.addTest(cls(name))
