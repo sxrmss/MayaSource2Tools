@@ -601,12 +601,13 @@ def _is_alive(widget):
 def restore():
     """uiScript hook used by Maya to rebuild the panel when restoring the layout."""
     global _panel
-    from .qt import wrap_control
+    from .qt import add_widget_to_current_parent, wrap_control
     cls = _build_class()
     _panel = cls()
-    ctrl = wrap_control(CONTROL)
-    if ctrl is not None and ctrl.layout() is not None:
-        ctrl.layout().addWidget(_panel)
+    if not add_widget_to_current_parent(_panel):      # not inside a uiScript: legacy fallback
+        ctrl = wrap_control(CONTROL)
+        if ctrl is not None and ctrl.layout() is not None:
+            ctrl.layout().addWidget(_panel)
     return _panel
 
 

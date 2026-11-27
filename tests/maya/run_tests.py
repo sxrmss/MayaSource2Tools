@@ -746,6 +746,36 @@ class ReviewFixTests(unittest.TestCase):
         self.assertEqual(len(m.extra_uvs["texcoord_1"]), len(m.uvs))
         self.assertEqual({round(u[0], 3) for u in m.extra_uvs["texcoord_1"]} <= {round(0.1 * i, 3) for i in range(8)}, True)
 
+    def test_restore_uses_documented_parenting_pattern(self):
+        from source2_tools.ui import qt
+        calls = []
+
+        class FakeMQt:
+            @staticmethod
+            def getCurrentParent():
+                return 1234
+
+            @staticmethod
+            def findControl(name):
+                calls.append(("find", name))
+                return 5678
+
+            @staticmethod
+            def addWidgetToMayaLayout(w, parent):
+                calls.append(("add", w, parent))
+
+        class FakeOmui:
+            MQtUtil = FakeMQt
+
+        class W:
+            def objectName(self):
+                return "Source2ToolsPanel"
+
+        self.assertTrue(qt.add_widget_to_current_parent(W(), omui=FakeOmui))
+        self.assertEqual(calls, [("find", "Source2ToolsPanel"), ("add", 5678, 1234)])
+        FakeMQt.getCurrentParent = staticmethod(lambda: None)
+        self.assertFalse(qt.add_widget_to_current_parent(W(), omui=FakeOmui))
+
     def test_set_all_weights_restores_normalize_off(self):
         res = importer.import_scene(synth.make_scene(), {})
         skin = res["skins"][0] if isinstance(res["skins"][0], str) else res["skins"][0][0]
