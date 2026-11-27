@@ -4,7 +4,7 @@ No Maya imports.  Everything returns plain ``str`` paths (or ``None`` when not f
 
 Settings keys (all optional, user overrides win over auto-discovery)::
 
-    deadlock_root, cs2_root, source2viewer, addon_name, pak_name, workspace
+    deadlock_root, cs2_root, source2viewer, addon_name, pak_name (empty = pick a free slot), installed_paks ({pak: {mod,size,sha256}}), workspace
 """
 from __future__ import annotations
 
@@ -197,7 +197,7 @@ class Settings(object):
 
     DEFAULTS: Dict[str, object] = {
         "deadlock_root": "", "cs2_root": "", "source2viewer": "",
-        "addon_name": DEFAULT_ADDON, "pak_name": "pak03_dir.vpk", "workspace": "",
+        "addon_name": DEFAULT_ADDON, "pak_name": "", "installed_paks": {}, "workspace": "",
     }
 
     def __init__(self, path: Optional[str] = None):

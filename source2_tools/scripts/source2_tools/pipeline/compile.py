@@ -105,6 +105,25 @@ def find_material_refs(dmx_files: Iterable[str]) -> List[str]:
     return list(refs)
 
 
+def find_bad_material_refs(dmx_files: Iterable[str]) -> List[str]:
+    """Material names inside exported DMX files that are NOT ``.vmat`` paths (e.g. ``lambert1`` or
+    ``x.vmt``).  Those are fatal ("missing material") at compile time and invisible to
+    :func:`find_material_refs`.  Returns ``["file.dmx: name", ...]``."""
+    from ..formats import dmx_model
+    bad: List[str] = []
+    for f in dmx_files:
+        try:
+            sc = dmx_model.load_scene(f)
+        except Exception as e:  # noqa: BLE001
+            bad.append("%s: unreadable (%s)" % (os.path.basename(f), e))
+            continue
+        for m in sc.materials:
+            ref = (m.path or m.name or "").replace("\\", "/")
+            if not ref.lower().endswith(".vmat") or "/" not in ref:
+                bad.append("%s: %s" % (os.path.basename(f), ref or "<empty>"))
+    return bad
+
+
 def _cs2_has_shader(cs2_root: str, shader: str) -> bool:
     name = shader[:-4] if shader.endswith(".vfx") else shader
     for sub in ("csgo", "core"):
@@ -294,15 +313,25 @@ def run_resourcecompiler(cs2_root: str, input_file: str, timeout: float = 1800) 
 
 def compile_model(deadlock_root: str, cs2_root: str, workspace_dir: str, vmdl_rel: str,
                   addon: str = "dlmaya_work", custom_materials: Sequence[str] = (),
-                  material_dir: Optional[str] = None, raise_on_error: bool = True) -> CompileResult:
+                  material_dir: Optional[str] = None, raise_on_error: bool = True,
+                  check_meshes: Sequence[str] = ()) -> CompileResult:
     """Stage ``workspace_dir`` + material stubs into the CS2 addon, compile, and collect results.
 
     ``vmdl_rel``: content-relative path of the model, e.g. ``models/heroes_wip/necro/necro.vmdl``.
     ``custom_materials``: content-relative ``.vmat`` paths in the workspace that must be compiled
     (they replace the stub of the same path; their ``.vtex_c`` textures are produced too).
     ``material_dir``: folder holding those vmats/textures when different from ``workspace_dir``.
+    ``check_meshes``: content-relative DMX files (our exports) whose material names must all be ``.vmat``
+    paths; otherwise the compile is refused with a clear error.
     """
     res = CompileResult()
+    bad = find_bad_material_refs([os.path.join(workspace_dir, *_rel(m).split("/")) for m in check_meshes])
+    if bad:
+        res.errors += ["exported mesh references materials that are not .vmat paths: " + b for b in bad]
+        res.ok = False
+        if raise_on_error:
+            raise CompileError("; ".join(res.errors), "")
+        return res
     st = stage_workspace(cs2_root, addon, workspace_dir, vmdl_rel)
     res.content_dir, res.game_dir = st["content_dir"], st["game_dir"]
     customs = stage_custom_materials(material_dir or workspace_dir, res.content_dir, custom_materials)

@@ -51,13 +51,18 @@ def _mesh_shapes(nodes):
 
 
 def gather_meshes(meshes=None, selection=True):
-    """Resolve to list of (non-intermediate) mesh shape full paths."""
+    """Resolve to list of (non-intermediate) mesh shape full paths.
+
+    ``selection=True`` uses the current selection and raises :class:`ExportError` when no mesh is selected;
+    only ``selection=False`` means "every mesh in the scene"."""
     if meshes:
         return _mesh_shapes(cmds.ls(meshes, long=True))
     if selection:
-        sel = cmds.ls(selection=True, long=True) or []
-        if sel:
-            return _mesh_shapes(sel)
+        shapes = _mesh_shapes(cmds.ls(selection=True, long=True) or [])
+        if not shapes:
+            raise ExportError("Nothing selected: select the mesh(es) first "
+                              "(selection=False exports every mesh in the scene).")
+        return shapes
     return _mesh_shapes(cmds.ls(type="mesh", long=True) or [])
 
 

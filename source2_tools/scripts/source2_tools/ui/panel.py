@@ -1,7 +1,14 @@
-"""Dockable Source2 Tools panel (workspaceControl): Setup / Hero / Model Swap / Export & Install.
+"""Dockable Source2 Tools panel: a Setup tab and the numbered "Model Swap" wizard.
 
-Pipeline modules (paths, heroes, decompile, vmdl, compile, package) are imported lazily so the panel
-still opens when one of them is missing.
+    [1] pick a hero -> Import hero
+    [2] Import custom model (.mdl/.smd/.dmx, auto-fit) -- or use meshes already selected in Maya
+    [3] bone map -> Match pose & retarget weights
+    [4] Validate (click an issue to select the offending components)
+    [5] Build mod: name, hero meshes to replace, Install checkbox, Build + log; installed paks / uninstall
+
+The wizard logic lives in ``maya_io.hero_workflow`` (also usable from scripts); this module is only UI.
+:class:`WizardPanel` is a plain QWidget so it can be created in any QApplication (tests); the dockable
+Maya wrapper is built lazily in :func:`_build_class`.
 """
 from __future__ import annotations
 
@@ -11,16 +18,17 @@ import traceback
 
 from maya import cmds
 
-from .qt import QtCore, QtWidgets, Qt
+from .qt import QtCore, QtGui, QtWidgets, Qt
 
 CONTROL = "Source2ToolsPanelWorkspaceControl"
 TITLE = "Source2 Tools"
-TABS = ["Setup", "Hero", "Model Swap", "Export & Install"]
+TABS = ["Setup", "Model Swap"]
+_TAB_ALIASES = {"Hero": "Model Swap", "Export & Install": "Model Swap", "Import": "Model Swap"}
 
 _panel = None
 
 
-# --------------------------------------------------------------------------- lazy pipeline access
+# --------------------------------------------------------------------------- lazy access
 def pipeline(name):
     """Import ``source2_tools.pipeline.<name>`` or raise ImportError with a friendly message."""
     try:
@@ -29,12 +37,9 @@ def pipeline(name):
         raise ImportError("pipeline.%s is not available (%s)" % (name, e))
 
 
-def _find_callable(mod, names):
-    for n in names:
-        f = getattr(mod, n, None)
-        if callable(f):
-            return f
-    raise ImportError("%s has none of: %s" % (mod.__name__, ", ".join(names)))
+def workflow():
+    from ..maya_io import hero_workflow
+    return hero_workflow
 
 
 def get_settings():
@@ -51,485 +56,509 @@ def workspace_dir(settings=None):
 
 
 # --------------------------------------------------------------------------- the widget
+class WizardPanel(QtWidgets.QWidget):
+    """Setup tab + numbered model swap wizard + log/progress."""
+
+    def __init__(self, parent=None):
+        super(WizardPanel, self).__init__(parent)
+        self.setObjectName("Source2ToolsPanel")
+        self.setWindowTitle(TITLE)
+        self.state = {"hero_group": "", "custom_group": "", "swap_group": "", "issues": []}
+        self._busy = False
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(6, 6, 6, 6)
+        self.tabs = QtWidgets.QTabWidget()
+        lay.addWidget(self.tabs, 1)
+        self.progress_bar = QtWidgets.QProgressBar()
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setTextVisible(True)
+        self.progress_bar.setFormat("Ready")
+        lay.addWidget(self.progress_bar)
+        self.log_view = QtWidgets.QPlainTextEdit()
+        self.log_view.setReadOnly(True)
+        self.log_view.setMaximumBlockCount(5000)
+        self.log_view.setMinimumHeight(110)
+        lay.addWidget(self.log_view)
+        self._build_setup()
+        self._build_wizard()
+        self.tabs.setCurrentIndex(0)
+
+    # ---- shared helpers
+    def log(self, text):
+        self.log_view.appendPlainText(str(text))
+        self.log_view.verticalScrollBar().setValue(self.log_view.verticalScrollBar().maximum())
+        QtWidgets.QApplication.processEvents()
+
+    def set_progress(self, frac, text=""):
+        """Progress callback: ``frac`` 0..1 (or None for a busy bar)."""
+        if frac is None:
+            self.progress_bar.setRange(0, 0)
+        else:
+            self.progress_bar.setRange(0, 100)
+            self.progress_bar.setValue(int(max(0.0, min(1.0, frac)) * 100))
+        self.progress_bar.setFormat(text or "%p%")
+        if text:
+            self.log("... " + text)
+        else:
+            QtWidgets.QApplication.processEvents()
+
+    def run(self, label, fn):
+        """Run ``fn`` with a busy cursor + progress bar; exceptions go to the log with their traceback."""
+        if self._busy:
+            self.log("Busy: wait for the current step to finish.")
+            return None
+        self._busy = True
+        self.log("== " + label)
+        self.set_progress(None, label)
+        QtWidgets.QApplication.setOverrideCursor(Qt.WaitCursor)
+        self.setEnabled(False)
+        try:
+            r = fn()
+            self.log("done: " + label)
+            return r
+        except Exception as e:  # noqa: BLE001 - shown to the artist
+            self.log("ERROR: %s" % e)
+            self.log(traceback.format_exc())
+            return None
+        finally:
+            self.setEnabled(True)
+            QtWidgets.QApplication.restoreOverrideCursor()
+            self.progress_bar.setRange(0, 100)
+            self.progress_bar.setValue(0)
+            self.progress_bar.setFormat("Ready")
+            self._busy = False
+
+    def _path_row(self, grid, row, label, is_dir=True):
+        grid.addWidget(QtWidgets.QLabel(label), row, 0)
+        edit = QtWidgets.QLineEdit()
+        btn = QtWidgets.QPushButton("...")
+        btn.setMaximumWidth(30)
+        grid.addWidget(edit, row, 1)
+        grid.addWidget(btn, row, 2)
+
+        def browse():
+            if is_dir:
+                p = QtWidgets.QFileDialog.getExistingDirectory(self, label, edit.text())
+            else:
+                p, _f = QtWidgets.QFileDialog.getOpenFileName(self, label, edit.text())
+            if p:
+                edit.setText(p)
+        btn.clicked.connect(browse)
+        return edit
+
+    # ---- Setup tab
+    def _build_setup(self):
+        w = QtWidgets.QWidget()
+        v = QtWidgets.QVBoxLayout(w)
+        grid = QtWidgets.QGridLayout()
+        self.ed_deadlock = self._path_row(grid, 0, "Deadlock folder")
+        self.ed_cs2 = self._path_row(grid, 1, "CS2 folder (Workshop Tools)")
+        self.ed_s2v = self._path_row(grid, 2, "Source2Viewer-CLI", is_dir=False)
+        self.ed_ws = self._path_row(grid, 3, "Workspace folder")
+        v.addLayout(grid)
+        row = QtWidgets.QHBoxLayout()
+        b = QtWidgets.QPushButton("Auto-detect")
+        b.clicked.connect(self.on_autodetect)
+        s = QtWidgets.QPushButton("Save")
+        s.clicked.connect(self.on_save_settings)
+        row.addWidget(b)
+        row.addWidget(s)
+        row.addStretch(1)
+        v.addLayout(row)
+        v.addStretch(1)
+        self.tabs.addTab(w, "Setup")
+        self.load_settings_into_ui()
+
+    def load_settings_into_ui(self):
+        try:
+            st = get_settings()
+        except ImportError as e:
+            self.log(str(e))
+            return
+        self.ed_deadlock.setText(st.get("deadlock_root") or "")
+        self.ed_cs2.setText(st.get("cs2_root") or "")
+        self.ed_s2v.setText(st.get("source2viewer") or "")
+        self.ed_ws.setText(st.get("workspace") or "")
+
+    def on_autodetect(self):
+        def go():
+            st = get_settings()
+            st.set("deadlock_root", "")
+            st.set("cs2_root", "")
+            st.set("source2viewer", "")
+            dl, cs, s2v = st.deadlock_root(), st.cs2_root(), st.source2viewer()
+            self.ed_deadlock.setText(dl or "")
+            self.ed_cs2.setText(cs or "")
+            self.ed_s2v.setText(s2v or "")
+            self.log("Deadlock: %s\nCS2: %s\nSource2Viewer: %s" % (dl, cs, s2v))
+        self.run("auto-detect", go)
+
+    def on_save_settings(self):
+        def go():
+            st = get_settings()
+            st.set("deadlock_root", self.ed_deadlock.text().strip())
+            st.set("cs2_root", self.ed_cs2.text().strip())
+            st.set("source2viewer", self.ed_s2v.text().strip())
+            st.set("workspace", self.ed_ws.text().strip())
+            st.save()
+            self.log("saved " + st.path)
+        self.run("save settings", go)
+
+    # ---- Model Swap wizard
+    def _box(self, parent_layout, title):
+        box = QtWidgets.QGroupBox(title)
+        lay = QtWidgets.QVBoxLayout(box)
+        parent_layout.addWidget(box)
+        return lay
+
+    def _build_wizard(self):
+        scroll = QtWidgets.QScrollArea()
+        scroll.setWidgetResizable(True)
+        body = QtWidgets.QWidget()
+        v = QtWidgets.QVBoxLayout(body)
+        scroll.setWidget(body)
+
+        # [1] hero
+        l = self._box(v, "1  Hero")
+        row = QtWidgets.QHBoxLayout()
+        self.cmb_hero = QtWidgets.QComboBox()
+        self.cmb_hero.setMinimumWidth(160)
+        self.chk_unreleased = QtWidgets.QCheckBox("Unreleased")
+        b = QtWidgets.QPushButton("Refresh")
+        b.clicked.connect(lambda: self.on_refresh_heroes(True))
+        row.addWidget(self.cmb_hero, 1)
+        row.addWidget(self.chk_unreleased)
+        row.addWidget(b)
+        l.addLayout(row)
+        self.btn_import_hero = QtWidgets.QPushButton("Import hero")
+        self.btn_import_hero.setToolTip("Decompiles the hero (cached) and imports its LOD0 meshes + skeleton.")
+        self.btn_import_hero.clicked.connect(self.on_import_hero)
+        l.addWidget(self.btn_import_hero)
+        self.lbl_hero = QtWidgets.QLabel("No hero imported.")
+        l.addWidget(self.lbl_hero)
+
+        # [2] custom model
+        l = self._box(v, "2  Custom model")
+        self.chk_fit = QtWidgets.QCheckBox("Auto-fit to hero (facing, scale, position)")
+        self.chk_fit.setChecked(True)
+        l.addWidget(self.chk_fit)
+        row = QtWidgets.QHBoxLayout()
+        b = QtWidgets.QPushButton("Import file (.mdl / .smd / .dmx)...")
+        b.clicked.connect(self.on_import_custom)
+        b2 = QtWidgets.QPushButton("Use selected meshes")
+        b2.setToolTip("For models already in Maya: skinned to any skeleton (pick the bone map in step 3) "
+                      "or unskinned (weights are copied from the hero).")
+        b2.clicked.connect(self.on_use_selected)
+        row.addWidget(b)
+        row.addWidget(b2)
+        l.addLayout(row)
+        self.lbl_custom = QtWidgets.QLabel("No custom model yet.")
+        l.addWidget(self.lbl_custom)
+
+        # [3] retarget
+        l = self._box(v, "3  Retarget to the hero skeleton")
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Bone map:"))
+        self.cmb_map = QtWidgets.QComboBox()
+        try:
+            from ..maya_io import skin_tools
+            self.cmb_map.addItems(skin_tools.list_bone_maps())
+        except Exception as e:  # noqa: BLE001
+            self.log("bone maps: %s" % e)
+        row.addWidget(self.cmb_map, 1)
+        l.addLayout(row)
+        self.btn_retarget = QtWidgets.QPushButton("Match pose && retarget weights")
+        self.btn_retarget.clicked.connect(self.on_swap)
+        l.addWidget(self.btn_retarget)
+        self.lbl_swap = QtWidgets.QLabel("Not retargeted yet.")
+        l.addWidget(self.lbl_swap)
+
+        # [4] validate
+        l = self._box(v, "4  Validate")
+        b = QtWidgets.QPushButton("Validate")
+        b.clicked.connect(self.on_validate)
+        l.addWidget(b)
+        self.list_issues = QtWidgets.QListWidget()
+        self.list_issues.setMinimumHeight(90)
+        self.list_issues.itemClicked.connect(self.on_issue_clicked)
+        l.addWidget(self.list_issues)
+
+        # [5] build
+        l = self._box(v, "5  Build mod")
+        g = QtWidgets.QGridLayout()
+        g.addWidget(QtWidgets.QLabel("Mod name:"), 0, 0)
+        self.ed_mod = QtWidgets.QLineEdit("my_mod")
+        g.addWidget(self.ed_mod, 0, 1)
+        l.addLayout(g)
+        l.addWidget(QtWidgets.QLabel("Hero meshes to replace (the first one receives your model, the rest are removed):"))
+        self.list_replace = QtWidgets.QListWidget()
+        self.list_replace.setMinimumHeight(90)
+        l.addWidget(self.list_replace)
+        self.chk_install = QtWidgets.QCheckBox("Install to Deadlock")
+        l.addWidget(self.chk_install)
+        self.btn_build = QtWidgets.QPushButton("Build mod")
+        self.btn_build.clicked.connect(self.on_build)
+        l.addWidget(self.btn_build)
+        row = QtWidgets.QHBoxLayout()
+        row.addWidget(QtWidgets.QLabel("Installed paks:"))
+        self.cmb_paks = QtWidgets.QComboBox()
+        row.addWidget(self.cmb_paks, 1)
+        b = QtWidgets.QPushButton("Refresh")
+        b.clicked.connect(self.reload_paks)
+        row.addWidget(b)
+        b = QtWidgets.QPushButton("Uninstall")
+        b.clicked.connect(self.on_uninstall)
+        row.addWidget(b)
+        l.addLayout(row)
+        v.addStretch(1)
+        self.tabs.addTab(scroll, "Model Swap")
+        self._heroes = []
+        self._pak_load_deferred()
+
+    def _pak_load_deferred(self):
+        QtCore.QTimer.singleShot(0, self._initial_load)
+
+    def _initial_load(self):
+        # populate the hero list (cached after the first run) and the pak list without raising into Qt
+        try:
+            self.on_refresh_heroes(False)
+        except Exception as e:  # noqa: BLE001
+            self.log("hero list: %s" % e)
+        try:
+            self.reload_paks()
+        except Exception:
+            pass
+        self.sync_from_scene()
+
+    # ---- scene sync
+    def sync_from_scene(self):
+        """Pick up groups that already exist in the scene (after opening a saved file)."""
+        try:
+            hw = workflow()
+            for key, kind in (("hero_group", "hero"), ("custom_group", "custom"), ("swap_group", "swap")):
+                if not self.state[key] or not cmds.objExists(self.state[key]):
+                    self.state[key] = hw.find_group(kind) or ""
+            if self.state["hero_group"]:
+                self.lbl_hero.setText("Hero group: %s" % self.state["hero_group"].split("|")[-1])
+                self.fill_replace_list()
+            if self.state["custom_group"]:
+                self.lbl_custom.setText("Custom group: %s" % self.state["custom_group"].split("|")[-1])
+            if self.state["swap_group"]:
+                self.lbl_swap.setText("Swap group: %s" % self.state["swap_group"].split("|")[-1])
+                mod = hw._get_str(self.state["swap_group"], "s2_mod_name")
+                if mod and self.ed_mod.text() in ("", "my_mod"):
+                    self.ed_mod.setText(mod)
+        except Exception as e:  # noqa: BLE001
+            self.log("scene sync: %s" % e)
+
+    # ---- step 1
+    def on_refresh_heroes(self, refresh=True):
+        def go():
+            hw = workflow()
+            st = get_settings()
+            self._heroes = hw.list_available_heroes(workspace_dir(st), include_unreleased=self.chk_unreleased.isChecked(),
+                                                    refresh=refresh)
+            self.cmb_hero.clear()
+            for code, disp in self._heroes:
+                self.cmb_hero.addItem("%s (%s)" % (disp, code) if disp != code else code, code)
+            self.log("%d heroes" % len(self._heroes))
+        if refresh:
+            self.run("list heroes", go)
+        else:
+            go()
+
+    def selected_hero_code(self):
+        return self.cmb_hero.currentData() or ""
+
+    def on_import_hero(self):
+        def go():
+            code = self.selected_hero_code()
+            if not code:
+                raise RuntimeError("Pick a hero first (Refresh needs the Deadlock folder from the Setup tab).")
+            st = get_settings()
+            res = workflow().import_hero(code, workspace_dir(st), log=self.log, progress=self.set_progress)
+            self.state["hero_group"] = res["group"]
+            self.lbl_hero.setText("Imported %s: %d meshes%s" % (res["group"].split("|")[-1], len(res["meshes"]),
+                                                                " (cached decompile)" if res["cached"] else ""))
+            self.fill_replace_list()
+        self.run("import hero", go)
+
+    # ---- step 2
+    def _need_hero(self):
+        g = self.state["hero_group"]
+        if not g or not cmds.objExists(g):
+            self.sync_from_scene()
+            g = self.state["hero_group"]
+        if not g or not cmds.objExists(g):
+            raise RuntimeError("Import a hero first (step 1).")
+        return g
+
+    def on_import_custom(self):
+        path, _f = QtWidgets.QFileDialog.getOpenFileName(self, "Import custom model", "",
+                                                         "Models (*.mdl *.smd *.dmx);;All files (*.*)")
+        if not path:
+            return
+
+        def go():
+            hero = self._need_hero()
+            res = workflow().import_custom_model(path, hero, self.cmb_map.currentText() or "valvebiped_to_deadlock",
+                                                 fit=self.chk_fit.isChecked(), log=self.log,
+                                                 progress=self.set_progress)
+            self.state["custom_group"] = res["group"]
+            self.lbl_custom.setText("Custom group: %s (%d meshes)" % (res["group"].split("|")[-1], len(res["meshes"])))
+            if not self.ed_mod.text().strip() or self.ed_mod.text() == "my_mod":
+                self.ed_mod.setText(os.path.splitext(os.path.basename(path))[0])
+        self.run("import custom model", go)
+
+    def on_use_selected(self):
+        def go():
+            self._need_hero()
+            sel = cmds.ls(selection=True, long=True) or []
+            res = workflow().adopt_meshes(sel)
+            self.state["custom_group"] = res["group"]
+            self.lbl_custom.setText("Custom group: %s (%d meshes from the selection)" % (
+                res["group"].split("|")[-1], len(res["meshes"])))
+            if self.ed_mod.text() == "my_mod":
+                self.ed_mod.setText(res["group"].split("|")[-1].replace("_custom", ""))
+        self.run("use selected meshes", go)
+
+    # ---- step 3
+    def on_swap(self):
+        def go():
+            hero = self._need_hero()
+            cg = self.state["custom_group"]
+            if not cg or not cmds.objExists(cg):
+                raise RuntimeError("Import a custom model or use selected meshes first (step 2).")
+            res = workflow().swap(cg, hero, self.cmb_map.currentText() or "valvebiped_to_deadlock",
+                                  mod_name=self.ed_mod.text().strip() or None, log=self.log,
+                                  progress=self.set_progress)
+            self.state["swap_group"] = res["group"]
+            self.lbl_swap.setText("Swap group: %s (%d meshes, %d joints rotated)" % (
+                res["group"].split("|")[-1], len(res["meshes"]), len(res["rotated"])))
+            if res["fallbacks"]:
+                self.log("%d source joints are not in the bone map (their weights went to the parent)" %
+                         len(res["fallbacks"]))
+            cmds.select(res["meshes"], replace=True)
+        self.run("match pose and retarget", go)
+
+    # ---- step 4
+    def _need_swap(self):
+        g = self.state["swap_group"]
+        if not g or not cmds.objExists(g):
+            self.sync_from_scene()
+            g = self.state["swap_group"]
+        if not g or not cmds.objExists(g):
+            raise RuntimeError("Run step 3 first (no swap group in the scene).")
+        return g
+
+    def on_validate(self):
+        def go():
+            issues = workflow().validate_swap(self._need_swap())
+            self.show_issues(issues)
+        self.run("validate", go)
+
+    def show_issues(self, issues):
+        self.state["issues"] = issues
+        self.list_issues.clear()
+        for sev, msg, comps in issues:
+            it = QtWidgets.QListWidgetItem("[%s] %s" % (sev.upper(), msg))
+            it.setData(Qt.UserRole, list(comps))
+            if sev == "error":
+                it.setForeground(QtGui.QBrush(QtGui.QColor(220, 70, 70)))
+            elif sev == "warning":
+                it.setForeground(QtGui.QBrush(QtGui.QColor(215, 160, 40)))
+            self.list_issues.addItem(it)
+        n_err = sum(1 for i in issues if i[0] == "error")
+        self.log("validation: %d error(s), %d warning(s)" % (n_err, sum(1 for i in issues if i[0] == "warning")))
+
+    def on_issue_clicked(self, item):
+        comps = item.data(Qt.UserRole) or []
+        if comps:
+            try:
+                from ..maya_io import validate
+                validate.select_components(comps)
+            except Exception as e:  # noqa: BLE001
+                self.log("select: %s" % e)
+
+    # ---- step 5
+    def fill_replace_list(self):
+        self.list_replace.clear()
+        g = self.state["hero_group"]
+        if not g:
+            return
+        try:
+            info = workflow().hero_info(g)
+            for name, fn, default in workflow().list_hero_meshes(info["codename"], info["workspace"]):
+                it = QtWidgets.QListWidgetItem("%s   (%s)" % (name, fn.rsplit("/", 1)[-1]))
+                it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+                it.setCheckState(Qt.Checked if default else Qt.Unchecked)
+                it.setData(Qt.UserRole, name)
+                self.list_replace.addItem(it)
+        except Exception as e:  # noqa: BLE001
+            self.log("mesh list: %s" % e)
+
+    def checked_meshes(self):
+        return [self.list_replace.item(i).data(Qt.UserRole) for i in range(self.list_replace.count())
+                if self.list_replace.item(i).checkState() == Qt.Checked]
+
+    def on_build(self):
+        def go():
+            sg = self._need_swap()
+            name = self.ed_mod.text().strip()
+            if not name:
+                raise RuntimeError("Enter a mod name.")
+            meshes = self.checked_meshes() if self.list_replace.count() else None
+            res = workflow().build_mod(sg, name, replace_meshes=meshes, install=self.chk_install.isChecked(),
+                                       log=self.log, progress=self.set_progress)
+            if res.ok:
+                self.log("BUILD OK: %s%s" % (res.vpk, "  installed: " + res.installed if res.installed else ""))
+            else:
+                self.log("BUILD FAILED")
+                for e in res.errors[:10]:
+                    self.log(e)
+            self.reload_paks()
+        self.run("build mod", go)
+
+    def reload_paks(self):
+        self.cmb_paks.clear()
+        st = get_settings()
+        dl = st.deadlock_root()
+        if not dl:
+            return
+        pk = pipeline("package")
+        addons = pipeline("paths").deadlock_addons_dir(dl)
+        for p in pk.installed_paks(dl):
+            mod = pk.vpk_marker(os.path.join(addons, p))
+            self.cmb_paks.addItem("%s  [%s]" % (p, mod) if mod else "%s  (other mod)" % p, p)
+
+    def on_uninstall(self):
+        name = self.cmb_paks.currentData()
+        if not name:
+            self.log("Select an installed pak (Refresh).")
+            return
+        r = QtWidgets.QMessageBox.question(self, "Uninstall", "Remove %s from Deadlock addons?" % name)
+        if r != QtWidgets.QMessageBox.Yes:
+            return
+
+        def go():
+            st = get_settings()
+            records = dict(st.get("installed_paks") or {})
+            gone = pipeline("package").uninstall(st.deadlock_root(), name, record=records.get(name))
+            if gone and name in records:
+                del records[name]
+                st.set("installed_paks", records)
+                st.save()
+            self.log("removed" if gone else "not found")
+            self.reload_paks()
+        self.run("uninstall", go)
+
+
 def _build_class():
     from maya.app.general.mayaMixin import MayaQWidgetDockableMixin
 
-    class Source2Panel(MayaQWidgetDockableMixin, QtWidgets.QWidget):
-        def __init__(self, parent=None):
-            super(Source2Panel, self).__init__(parent=parent)
-            self.setObjectName("Source2ToolsPanel")
-            self.setWindowTitle(TITLE)
-            self.state = {"hero": None, "hero_root": "", "src_root": "", "src_meshes": [], "hero_dir": ""}
-            lay = QtWidgets.QVBoxLayout(self)
-            lay.setContentsMargins(6, 6, 6, 6)
-            self.tabs = QtWidgets.QTabWidget()
-            lay.addWidget(self.tabs, 1)
-            self.log_view = QtWidgets.QPlainTextEdit()
-            self.log_view.setReadOnly(True)
-            self.log_view.setMaximumBlockCount(5000)
-            self.log_view.setMinimumHeight(90)
-            lay.addWidget(self.log_view)
-            self._build_setup()
-            self._build_hero()
-            self._build_swap()
-            self._build_export()
-            self.tabs.setCurrentIndex(0)
-
-        # ---- shared helpers
-        def log(self, text):
-            self.log_view.appendPlainText(str(text))
-            QtWidgets.QApplication.processEvents()
-
-        def run(self, label, fn):
-            self.log("== " + label)
-            QtWidgets.QApplication.setOverrideCursor(Qt.WaitCursor)
-            try:
-                r = fn()
-                self.log("done")
-                return r
-            except Exception as e:
-                self.log("ERROR: %s" % e)
-                self.log(traceback.format_exc())
-                return None
-            finally:
-                QtWidgets.QApplication.restoreOverrideCursor()
-
-        def _path_row(self, grid, row, label, key, is_dir=True):
-            grid.addWidget(QtWidgets.QLabel(label), row, 0)
-            edit = QtWidgets.QLineEdit()
-            btn = QtWidgets.QPushButton("...")
-            btn.setMaximumWidth(30)
-            grid.addWidget(edit, row, 1)
-            grid.addWidget(btn, row, 2)
-
-            def browse():
-                if is_dir:
-                    p = QtWidgets.QFileDialog.getExistingDirectory(self, label, edit.text())
-                else:
-                    p, _f = QtWidgets.QFileDialog.getOpenFileName(self, label, edit.text())
-                if p:
-                    edit.setText(p)
-            btn.clicked.connect(browse)
-            return edit
-
-        # ---- Setup tab
-        def _build_setup(self):
-            w = QtWidgets.QWidget()
-            v = QtWidgets.QVBoxLayout(w)
-            grid = QtWidgets.QGridLayout()
-            self.ed_deadlock = self._path_row(grid, 0, "Deadlock folder", "deadlock_root")
-            self.ed_cs2 = self._path_row(grid, 1, "CS2 folder (Workshop Tools)", "cs2_root")
-            self.ed_s2v = self._path_row(grid, 2, "Source2Viewer-CLI", "source2viewer", is_dir=False)
-            self.ed_ws = self._path_row(grid, 3, "Workspace folder", "workspace")
-            v.addLayout(grid)
-            row = QtWidgets.QHBoxLayout()
-            b = QtWidgets.QPushButton("Auto-detect")
-            b.clicked.connect(self.on_autodetect)
-            s = QtWidgets.QPushButton("Save")
-            s.clicked.connect(self.on_save_settings)
-            row.addWidget(b)
-            row.addWidget(s)
-            row.addStretch(1)
-            v.addLayout(row)
-            v.addStretch(1)
-            self.tabs.addTab(w, "Setup")
-            self.load_settings_into_ui()
-
-        def load_settings_into_ui(self):
-            try:
-                st = get_settings()
-            except ImportError as e:
-                self.log(str(e))
-                return
-            self.ed_deadlock.setText(st.get("deadlock_root") or "")
-            self.ed_cs2.setText(st.get("cs2_root") or "")
-            self.ed_s2v.setText(st.get("source2viewer") or "")
-            self.ed_ws.setText(st.get("workspace") or "")
-
-        def on_autodetect(self):
-            def go():
-                st = get_settings()
-                st.set("deadlock_root", "")
-                st.set("cs2_root", "")
-                st.set("source2viewer", "")
-                dl, cs, s2v = st.deadlock_root(), st.cs2_root(), st.source2viewer()
-                self.ed_deadlock.setText(dl or "")
-                self.ed_cs2.setText(cs or "")
-                self.ed_s2v.setText(s2v or "")
-                self.log("Deadlock: %s\nCS2: %s\nSource2Viewer: %s" % (dl, cs, s2v))
-            self.run("auto-detect", go)
-
-        def on_save_settings(self):
-            def go():
-                st = get_settings()
-                st.set("deadlock_root", self.ed_deadlock.text().strip())
-                st.set("cs2_root", self.ed_cs2.text().strip())
-                st.set("source2viewer", self.ed_s2v.text().strip())
-                st.set("workspace", self.ed_ws.text().strip())
-                st.save()
-                self.log("saved " + st.path)
-            self.run("save settings", go)
-
-        # ---- Hero tab
-        def _build_hero(self):
-            w = QtWidgets.QWidget()
-            v = QtWidgets.QVBoxLayout(w)
-            top = QtWidgets.QHBoxLayout()
-            self.ed_filter = QtWidgets.QLineEdit()
-            self.ed_filter.setPlaceholderText("Filter heroes...")
-            self.ed_filter.textChanged.connect(self.apply_hero_filter)
-            self.chk_unreleased = QtWidgets.QCheckBox("Unreleased")
-            b = QtWidgets.QPushButton("Refresh")
-            b.clicked.connect(self.on_refresh_heroes)
-            top.addWidget(self.ed_filter, 1)
-            top.addWidget(self.chk_unreleased)
-            top.addWidget(b)
-            v.addLayout(top)
-            self.list_heroes = QtWidgets.QListWidget()
-            self.list_heroes.itemSelectionChanged.connect(self.on_hero_selected)
-            v.addWidget(self.list_heroes, 2)
-            b = QtWidgets.QPushButton("1. Decompile hero (Source2Viewer)")
-            b.clicked.connect(self.on_decompile)
-            v.addWidget(b)
-            v.addWidget(QtWidgets.QLabel("Hero mesh files:"))
-            self.list_meshes = QtWidgets.QListWidget()
-            self.list_meshes.setSelectionMode(QtWidgets.QAbstractItemView.ExtendedSelection)
-            v.addWidget(self.list_meshes, 1)
-            b = QtWidgets.QPushButton("2. Import hero into scene")
-            b.clicked.connect(self.on_import_hero)
-            v.addWidget(b)
-            self.tabs.addTab(w, "Hero")
-            self._heroes = []
-
-        def on_refresh_heroes(self):
-            def go():
-                st = get_settings()
-                dl = st.deadlock_root()
-                if not dl:
-                    raise RuntimeError("Deadlock folder not set (Setup tab).")
-                heroes = pipeline("heroes").list_heroes(dl, st.source2viewer(),
-                                                        include_unreleased=self.chk_unreleased.isChecked(),
-                                                        refresh=True)
-                self._heroes = heroes
-                self.apply_hero_filter()
-                self.log("%d heroes" % len(heroes))
-            self.run("list heroes", go)
-
-        def apply_hero_filter(self, *_a):
-            txt = self.ed_filter.text().lower()
-            self.list_heroes.clear()
-            for h in self._heroes:
-                label = "%s  (%s)" % (h.display_name, h.short_name)
-                if txt and txt not in label.lower():
-                    continue
-                it = QtWidgets.QListWidgetItem(label)
-                it.setData(Qt.UserRole, h.codename)
-                self.list_heroes.addItem(it)
-
-        def selected_hero(self):
-            it = self.list_heroes.currentItem()
-            if not it:
-                return None
-            code = it.data(Qt.UserRole)
-            for h in self._heroes:
-                if h.codename == code:
-                    return h
-            return None
-
-        def on_hero_selected(self):
-            self.state["hero"] = self.selected_hero()
-
-        def hero_out_dir(self, hero):
-            return os.path.join(workspace_dir(), "heroes", hero.short_name)
-
-        def on_decompile(self):
-            def go():
-                hero = self.selected_hero()
-                if not hero:
-                    raise RuntimeError("Select a hero first.")
-                st = get_settings()
-                out = self.hero_out_dir(hero)
-                self.log("decompiling %s -> %s" % (hero.model_path, out))
-                vmdl = pipeline("decompile").decompile_hero_model(st.deadlock_root(), hero.model_path, out,
-                                                                  st.source2viewer())
-                self.state["hero_dir"] = os.path.dirname(vmdl)
-                self.state["hero_vmdl"] = vmdl
-                self.state["hero_workdir"] = out
-                self.fill_mesh_list(os.path.dirname(vmdl), hero.short_name)
-                self.reload_targets()
-            self.run("decompile hero", go)
-
-        def fill_mesh_list(self, folder, short):
-            self.list_meshes.clear()
-            files = sorted(f for f in os.listdir(folder) if f.lower().endswith(".dmx") and "_lod" not in f.lower())
-            main = None
-            for f in files:
-                it = QtWidgets.QListWidgetItem(f)
-                it.setData(Qt.UserRole, os.path.join(folder, f))
-                self.list_meshes.addItem(it)
-                if f.lower() == "%s_%s.dmx" % (short, short):
-                    main = it
-            if main is not None:
-                main.setSelected(True)
-
-        def on_import_hero(self):
-            def go():
-                from . import menu
-                items = self.list_meshes.selectedItems()
-                if not items:
-                    raise RuntimeError("Decompile a hero and select mesh file(s).")
-                first = True
-                for it in items:
-                    res = menu.import_path(it.data(Qt.UserRole), {"merge": not first})
-                    if first and res["joints"]:
-                        self.state["hero_root"] = res["joints"][0]
-                        self.lbl_hero_root.setText(res["joints"][0])
-                    first = False
-            self.run("import hero", go)
-
-        # ---- Model Swap tab
-        def _build_swap(self):
-            w = QtWidgets.QWidget()
-            v = QtWidgets.QVBoxLayout(w)
-            g = QtWidgets.QGridLayout()
-            g.addWidget(QtWidgets.QLabel("Hero root joint:"), 0, 0)
-            self.lbl_hero_root = QtWidgets.QLabel("-")
-            g.addWidget(self.lbl_hero_root, 0, 1)
-            b = QtWidgets.QPushButton("Use selection")
-            b.clicked.connect(lambda: self.set_root_from_selection("hero_root", self.lbl_hero_root))
-            g.addWidget(b, 0, 2)
-            g.addWidget(QtWidgets.QLabel("Custom root joint:"), 1, 0)
-            self.lbl_src_root = QtWidgets.QLabel("-")
-            g.addWidget(self.lbl_src_root, 1, 1)
-            b = QtWidgets.QPushButton("Use selection")
-            b.clicked.connect(lambda: self.set_root_from_selection("src_root", self.lbl_src_root))
-            g.addWidget(b, 1, 2)
-            g.addWidget(QtWidgets.QLabel("Bone map:"), 2, 0)
-            self.cmb_map = QtWidgets.QComboBox()
-            try:
-                from ..maya_io import skin_tools
-                self.cmb_map.addItems(skin_tools.list_bone_maps())
-            except Exception:
-                pass
-            g.addWidget(self.cmb_map, 2, 1, 1, 2)
-            v.addLayout(g)
-            steps = [
-                ("1. Import hero (Hero tab)", lambda: self.tabs.setCurrentIndex(1)),
-                ("2. Import custom model...", self.on_import_custom),
-                ("3. Align / scale custom skeleton to hero", self.on_align),
-                ("4. Match pose + retarget weights", self.on_match_retarget),
-                ("5. Validate", self.on_validate),
-            ]
-            for label, fn in steps:
-                b = QtWidgets.QPushButton(label)
-                b.clicked.connect(fn)
-                v.addWidget(b)
-            v.addStretch(1)
-            self.tabs.addTab(w, "Model Swap")
-
-        def set_root_from_selection(self, key, label):
-            sel = [s for s in (cmds.ls(selection=True, long=True) or []) if cmds.nodeType(s) == "joint"]
-            if not sel:
-                self.log("Select a root joint first.")
-                return
-            self.state[key] = sel[0]
-            label.setText(sel[0])
-
-        def on_import_custom(self):
-            def go():
-                from . import menu
-                path, _f = QtWidgets.QFileDialog.getOpenFileName(self, "Import custom model", "",
-                                                                 "Models (*.dmx *.smd *.mdl)")
-                if not path:
-                    return
-                res = menu.import_path(path)
-                if res["joints"]:
-                    self.state["src_root"] = res["joints"][0]
-                    self.lbl_src_root.setText(res["joints"][0])
-                self.state["src_meshes"] = res["meshes"]
-            self.run("import custom model", go)
-
-        def _need_roots(self):
-            if not self.state["hero_root"] or not self.state["src_root"]:
-                raise RuntimeError("Set both the hero root joint and the custom root joint.")
-            from ..maya_io import skin_tools
-            return skin_tools, skin_tools.load_bone_map(self.cmb_map.currentText() or "valvebiped_to_deadlock")
-
-        def on_align(self):
-            def go():
-                st, bm = self._need_roots()
-                f = st.align_source_to_target(self.state["src_root"], self.state["hero_root"], bm)
-                self.log("scale factor %.4f" % f)
-            self.run("align/scale", go)
-
-        def on_match_retarget(self):
-            def go():
-                st, bm = self._need_roots()
-                r = st.match_pose_to_skeleton(self.state["src_root"], self.state["hero_root"], bm,
-                                              meshes=self.state["src_meshes"] or None)
-                self.log("rotated %d joints, new meshes: %s" % (len(r["rotated"]), r["meshes"]))
-                if r["fallbacks"]:
-                    self.log("unmapped source joints (fell back to ancestors): %d" % len(set(r["fallbacks"])))
-                if r["meshes"]:
-                    cmds.select(r["meshes"], replace=True)
-            self.run("match pose + retarget", go)
-
-        def on_validate(self):
-            def go():
-                from ..maya_io import validate
-                names = None
-                if self.state["hero_root"]:
-                    from ..maya_io import importer
-                    root = self.state["hero_root"]
-                    names = [importer.get_s2_name(j) for j in [root] + (
-                        cmds.listRelatives(root, allDescendents=True, type="joint", fullPath=True) or [])]
-                issues = validate.validate_meshes(None, names)
-                self.show_issues(issues)
-            self.run("validate", go)
-
-        def show_issues(self, issues):
-            from ..maya_io import validate
-            self.issues = issues
-            for sev, msg, comps in issues:
-                self.log("[%s] %s" % (sev.upper(), msg))
-            errs = [i for i in issues if i[0] == "error" and i[2]]
-            if errs:
-                validate.select_components(errs[0][2])
-                self.log("selected components of the first error")
-
-        # ---- Export & Install tab
-        def _build_export(self):
-            w = QtWidgets.QWidget()
-            v = QtWidgets.QVBoxLayout(w)
-            g = QtWidgets.QGridLayout()
-            g.addWidget(QtWidgets.QLabel("Mod / addon name:"), 0, 0)
-            self.ed_mod = QtWidgets.QLineEdit("dlmaya_mod")
-            g.addWidget(self.ed_mod, 0, 1)
-            g.addWidget(QtWidgets.QLabel("Replace hero mesh:"), 1, 0)
-            self.cmb_target = QtWidgets.QComboBox()
-            g.addWidget(self.cmb_target, 1, 1)
-            b = QtWidgets.QPushButton("Reload")
-            b.clicked.connect(self.reload_targets)
-            g.addWidget(b, 1, 2)
-            g.addWidget(QtWidgets.QLabel("Installed paks:"), 2, 0)
-            self.cmb_paks = QtWidgets.QComboBox()
-            g.addWidget(self.cmb_paks, 2, 1)
-            b = QtWidgets.QPushButton("Refresh")
-            b.clicked.connect(self.reload_paks)
-            g.addWidget(b, 2, 2)
-            self.chk_overwrite = QtWidgets.QCheckBox("Overwrite existing pak with the same name")
-            g.addWidget(self.chk_overwrite, 3, 0, 1, 3)
-            v.addLayout(g)
-            steps = [
-                ("1. Export selection -> replace hero mesh (DMX + .vmdl)", self.on_export_replace),
-                ("2. Compile (resourcecompiler)", self.on_compile),
-                ("3. Pack VPK + install into Deadlock", self.on_install),
-                ("Uninstall selected pak", self.on_uninstall),
-            ]
-            for label, fn in steps:
-                b = QtWidgets.QPushButton(label)
-                b.clicked.connect(fn)
-                v.addWidget(b)
-            v.addStretch(1)
-            self.tabs.addTab(w, "Export & Install")
-
-        def _hero_ctx(self):
-            vmdl = self.state.get("hero_vmdl")
-            if not vmdl or not os.path.isfile(vmdl):
-                raise RuntimeError("Decompile a hero first (Hero tab).")
-            root = self.state["hero_workdir"]
-            rel = os.path.relpath(vmdl, root).replace("\\", "/")
-            return vmdl, root, rel
-
-        def reload_targets(self):
-            self.cmb_target.clear()
-            try:
-                vmdl, _root, _rel = self._hero_ctx()
-                doc = pipeline("vmdl").load(vmdl)
-                for name, fn in pipeline("vmdl").list_render_meshes(doc):
-                    if "_lod" in name.lower():
-                        continue
-                    self.cmb_target.addItem("%s  (%s)" % (name, fn), (name, fn))
-            except Exception as e:
-                self.log("targets: %s" % e)
-
-        def reload_paks(self):
-            self.cmb_paks.clear()
-            try:
-                st = get_settings()
-                for p in pipeline("package").installed_paks(st.deadlock_root()):
-                    self.cmb_paks.addItem(p)
-            except Exception as e:
-                self.log("paks: %s" % e)
-
-        def on_export_replace(self):
-            def go():
-                from . import menu
-                vmdl_path, root, _rel = self._hero_ctx()
-                data = self.cmb_target.currentData()
-                if not data:
-                    raise RuntimeError("Pick the hero mesh to replace (Reload).")
-                name, old_file = data
-                mod = self.ed_mod.text().strip() or "dlmaya_mod"
-                new_rel = "%s/%s_%s.dmx" % (os.path.dirname(old_file).replace("\\", "/"), mod, name)
-                menu.export_path(os.path.join(root, *new_rel.split("/")), selection=True)
-                vm = pipeline("vmdl")
-                backup = vmdl_path + ".orig"
-                if not os.path.isfile(backup):
-                    import shutil
-                    shutil.copyfile(vmdl_path, backup)
-                doc = vm.load(vmdl_path)
-                done = vm.replace_render_meshes(doc, {name: new_rel}, lods="share")
-                vm.save(doc, vmdl_path)
-                self.log("vmdl updated: %s -> %s" % (done, new_rel))
-            self.run("export + patch vmdl", go)
-
-        def on_compile(self):
-            def go():
-                st = get_settings()
-                _vmdl, root, rel = self._hero_ctx()
-                req = st.require()
-                res = pipeline("compile").compile_model(req["deadlock_root"], req["cs2_root"], root, rel,
-                                                        addon=self.ed_mod.text().strip() or "dlmaya_mod")
-                self.state["compile"] = res
-                self.log(getattr(res, "log", "")[-3000:])
-                self.log("compiled: %s" % getattr(res, "vmdl_c", None))
-                for w in getattr(res, "warnings", []):
-                    self.log("warning: " + w)
-            self.run("compile", go)
-
-        def on_install(self):
-            def go():
-                st = get_settings()
-                res = self.state.get("compile")
-                if res is None or not getattr(res, "vmdl_c", None):
-                    raise RuntimeError("Compile first.")
-                pk = pipeline("package")
-                dl = st.deadlock_root()
-                ok, msg = pk.ensure_addons_searchpath(dl)
-                self.log("gameinfo.gi addons search path: %s %s" % ("ok" if ok else "FAILED", msg or ""))
-                work = os.path.join(workspace_dir(st), "vpk")
-                if not os.path.isdir(work):
-                    os.makedirs(work)
-                name = st.get("pak_name") or None
-                dst, files = pk.pack_and_install(dl, res.game_dir, res.vmdl_c, res.custom_outputs, work,
-                                                 name=name, overwrite=self.chk_overwrite.isChecked())
-                self.log("installed %s (%d files)" % (dst, len(files)))
-                self.reload_paks()
-            self.run("pack + install", go)
-
-        def on_uninstall(self):
-            def go():
-                st = get_settings()
-                name = self.cmb_paks.currentText()
-                if not name:
-                    raise RuntimeError("Select an installed pak (Refresh).")
-                r = QtWidgets.QMessageBox.question(self, "Uninstall", "Remove %s from Deadlock addons?" % name)
-                if r != QtWidgets.QMessageBox.Yes:
-                    return
-                self.log("removed" if pipeline("package").uninstall(st.deadlock_root(), name) else "not found")
-                self.reload_paks()
-            self.run("uninstall", go)
+    class Source2Panel(MayaQWidgetDockableMixin, WizardPanel):
+        pass
 
     return Source2Panel
 
@@ -540,14 +569,33 @@ def show_panel(tab=None):
     global _panel
     if cmds.about(batch=True):
         raise RuntimeError("The panel needs the Maya GUI.")
+    tab = _TAB_ALIASES.get(tab, tab)
+    if _panel is not None and _is_alive(_panel):
+        # reuse the open panel: its state (hero/custom/swap groups, log, ...) must survive menu clicks
+        try:
+            cmds.workspaceControl(CONTROL, edit=True, restore=True)
+        except Exception:
+            _panel.show()
+        if tab in TABS:
+            _panel.tabs.setCurrentIndex(TABS.index(tab))
+        _panel.sync_from_scene()
+        return _panel
     close_panel()
     cls = _build_class()
     _panel = cls()
-    _panel.show(dockable=True, floating=True, area="right", width=420, height=640,
+    _panel.show(dockable=True, floating=True, area="right", width=460, height=760,
                 uiScript="import source2_tools.ui.panel as p; p.restore()")
     if tab in TABS:
         _panel.tabs.setCurrentIndex(TABS.index(tab))
     return _panel
+
+
+def _is_alive(widget):
+    try:
+        from .qt import isValid
+        return bool(isValid(widget)) and bool(cmds.workspaceControl(CONTROL, query=True, exists=True))
+    except Exception:
+        return False
 
 
 def restore():

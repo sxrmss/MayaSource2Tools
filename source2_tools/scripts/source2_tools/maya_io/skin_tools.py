@@ -275,7 +275,9 @@ def retarget_weights_by_bone_map(mesh, bone_map, dst_root, max_influences=4):
 
     Source influence weights are summed into the mapped destination joints; unmapped source joints
     fall back to the nearest mapped ancestor.  The old skinCluster is removed.  The mesh is assumed to
-    be at the bind pose (otherwise unbinding keeps the bind shape and a warning is issued).
+    not be at the bind pose: when the source joints were moved/scaled/posed, the CURRENT deformed shape is
+    kept (the points are captured before unbinding and restored afterwards) and the new skin is bound
+    to the destination skeleton as it stands now.
     Returns dict(skin, joint_map, fallbacks, influences).
     """
     tr = _transform_of(mesh)
@@ -283,11 +285,22 @@ def retarget_weights_by_bone_map(mesh, bone_map, dst_root, max_influences=4):
     if not sc:
         raise ValueError("%s has no skinCluster" % mesh)
     per_vertex, jmap, fallbacks = compute_retargeted_weights(sc, tr, bone_map, dst_root, max_influences)
+    from .exporter import _bind_world_matrices
+    _bw, at_bind = _bind_world_matrices(sc, None, None, 1e-3)
+    shape = _shape_of(tr)
+    deformed = None
+    if not at_bind:
+        # unbinding would snap the mesh back to its original bind shape: remember the deformed one
+        fn = om.MFnMesh(sel_path(shape))
+        deformed = fn.getPoints(om.MSpace.kObject)
     cmds.skinCluster(sc, edit=True, unbind=True)
     try:
         cmds.delete(tr, constructionHistory=True)
     except Exception:
         pass
+    if deformed is not None:
+        om.MFnMesh(sel_path(_shape_of(tr))).setPoints(deformed, om.MSpace.kObject)
+        om.MGlobal.displayInfo("[Source2] %s: joints were not at bind pose; kept the deformed shape" % tr.split("|")[-1])
     new_sc = apply_vertex_weights(tr, per_vertex, max_influences)
     used = sorted(set(j for pv in per_vertex for j, _ in pv))
     return {"skin": new_sc, "joint_map": jmap, "fallbacks": fallbacks, "influences": used}

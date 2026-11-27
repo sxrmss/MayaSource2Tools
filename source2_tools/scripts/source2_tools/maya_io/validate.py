@@ -43,7 +43,10 @@ def validate_meshes(meshes=None, hero_skeleton=None, max_influences=4, selection
                     weight_tol=1e-3):
     """Run all pre-export checks.  Returns list of (severity, message, components)."""
     issues = []
-    shapes = gather_meshes(meshes, selection)
+    try:
+        shapes = gather_meshes(meshes, selection)
+    except Exception as e:  # noqa: BLE001 - ExportError: nothing selected
+        return [(ERROR, str(e), [])]
     if not shapes:
         return [(ERROR, "Nothing to validate: select a mesh.", [])]
     hero_names = load_hero_bone_names(hero_skeleton)
@@ -88,6 +91,18 @@ def validate_meshes(meshes=None, hero_skeleton=None, max_influences=4, selection
         if none_faces or not names:
             issues.append((ERROR, "%s: %d faces have no material" % (label, len(none_faces) or nf),
                            ["%s.f[%d]" % (sh, i) for i in none_faces[:5000]]))
+        for sgn in shaders:
+            sgname = om.MFnDependencyNode(sgn).name()
+            for surf in cmds.listConnections(sgname + ".surfaceShader", source=True, destination=False) or []:
+                path = ""
+                if cmds.attributeQuery("s2_material_path", node=surf, exists=True):
+                    path = cmds.getAttr(surf + ".s2_material_path") or ""
+                if not path.lower().endswith(".vmat"):
+                    issues.append((ERROR, "%s: material %s has no .vmat path (s2_material_path=%r); the compile "
+                                   "would fail. Run the swap step or Build, which assign one." % (label, surf, path),
+                                   [sh]))
+        if none_faces or not names:
+            pass
         elif names == ["initialShadingGroup"]:
             issues.append((WARNING, "%s: only the default material is assigned" % label, [sh]))
 

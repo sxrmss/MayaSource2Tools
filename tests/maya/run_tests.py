@@ -181,9 +181,11 @@ class RoundTripTests(unittest.TestCase):
     def test_export_selection_only(self):
         importer.import_scene(synth.make_scene(), {})
         cmds.select(clear=True)
-        # selection=True with empty selection falls back to everything
-        out = exporter.export_scene(options={"selection": True})
-        self.assertEqual(len(out.meshes), 1)
+        # selection=True with an empty selection is an error (never "export everything")
+        with self.assertRaises(exporter.ExportError):
+            exporter.export_scene(options={"selection": True})
+        cmds.select(importer.import_scene(synth.make_scene(), {"name": "other"})["meshes"][0])
+        self.assertEqual(len(exporter.export_scene(options={"selection": True}).meshes), 1)
 
     def test_not_at_bind_pose_exports_bind(self):
         sc = synth.make_scene()
@@ -435,6 +437,208 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(len(install.uninstall_files(tmp)), 2)
 
 
+# ------------------------------------------------------------------------------------ workflow
+def _write_png(path, w=4, h=4, alpha_fn=None):
+    import struct
+    import zlib
+    rows = b""
+    for y in range(h):
+        rows += b"\x00"
+        for x in range(w):
+            a = alpha_fn(x, y) if alpha_fn else 255
+            rows += bytes((200, 120, 60, a))
+
+    def chunk(t, d):
+        c = struct.pack(">I", len(d)) + t + d
+        return c + struct.pack(">I", zlib.crc32(t + d) & 0xFFFFFFFF)
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+    return path
+
+
+def _file_node(path):
+    f = cmds.shadingNode("file", asTexture=True)
+    cmds.setAttr(f + ".fileTextureName", path.replace("\\", "/"), type="string")
+    return f
+
+
+class MaterialsExportTests(unittest.TestCase):
+    def setUp(self):
+        new_scene()
+        self.tmp = tempfile.mkdtemp()
+
+    def test_lambert_file_bump(self):
+        from source2_tools.maya_io import materials_export as mx
+        col = _write_png(os.path.join(self.tmp, "skin_color.png"))
+        nrm = _write_png(os.path.join(self.tmp, "skin_normal.png"))
+        sh = cmds.shadingNode("lambert", asShader=True, name="skinMat")
+        cmds.connectAttr(_file_node(col) + ".outColor", sh + ".color")
+        bump = cmds.shadingNode("bump2d", asUtility=True)
+        cmds.setAttr(bump + ".bumpInterp", 1)
+        cmds.connectAttr(_file_node(nrm) + ".outAlpha", bump + ".bumpValue")
+        cmds.connectAttr(bump + ".outNormal", sh + ".normalCamera")
+        mat, warns = mx.material_from_shader(sh)
+        self.assertEqual(os.path.normcase(mat.color), os.path.normcase(os.path.normpath(col)))
+        self.assertEqual(os.path.normcase(mat.normal), os.path.normcase(os.path.normpath(nrm)))
+        self.assertFalse(mat.alpha_test)
+        self.assertEqual(warns, [])
+
+    def test_alpha_connected_and_cutout_texture(self):
+        from source2_tools.maya_io import materials_export as mx
+        cut = _write_png(os.path.join(self.tmp, "leaf.png"), alpha_fn=lambda x, y: 0 if x < 2 else 255)
+        sh = cmds.shadingNode("lambert", asShader=True)
+        cmds.connectAttr(_file_node(cut) + ".outColor", sh + ".color")
+        self.assertTrue(mx.material_from_shader(sh)[0].alpha_test)       # alpha channel is a cut-out mask
+        opaque = _write_png(os.path.join(self.tmp, "solid.png"))
+        sh2 = cmds.shadingNode("lambert", asShader=True)
+        f2 = _file_node(opaque)
+        cmds.connectAttr(f2 + ".outColor", sh2 + ".color")
+        self.assertFalse(mx.material_from_shader(sh2)[0].alpha_test)
+        cmds.connectAttr(f2 + ".outTransparency", sh2 + ".transparency")
+        self.assertTrue(mx.material_from_shader(sh2)[0].alpha_test)      # connected transparency
+
+    def test_constant_color_and_standard_surface(self):
+        from source2_tools.maya_io import materials_export as mx
+        sh = cmds.shadingNode("lambert", asShader=True)
+        cmds.setAttr(sh + ".color", 0.25, 0.5, 0.75, type="double3")
+        mat, warns = mx.material_from_shader(sh)
+        self.assertEqual(mat.color, "")
+        self.assertEqual(tuple(round(c, 3) for c in mat.color_value), (0.25, 0.5, 0.75))
+        self.assertEqual(warns, [])
+        ss = cmds.shadingNode("standardSurface", asShader=True)
+        cmds.setAttr(ss + ".metalness", 0.6)
+        cmds.setAttr(ss + ".specularRoughness", 0.3)
+        col = _write_png(os.path.join(self.tmp, "ss.png"))
+        cmds.connectAttr(_file_node(col) + ".outColor", ss + ".baseColor")
+        m2, _w = mx.material_from_shader(ss)
+        self.assertTrue(m2.color.endswith("ss.png"))
+        self.assertAlmostEqual(m2.metalness, 0.6, places=4)
+        self.assertAlmostEqual(m2.roughness, 0.3, places=4)
+
+    def test_export_writes_vmat_and_tags_path(self):
+        from source2_tools.maya_io import materials_export as mx
+        col = _write_png(os.path.join(self.tmp, "c.png"))
+        cube = cmds.polyCube(name="cube")[0]
+        sh = cmds.shadingNode("lambert", asShader=True, name="MyMat")
+        sg = cmds.sets(renderable=True, noSurfaceShader=True, empty=True, name=sh + "SG")
+        cmds.connectAttr(sh + ".outColor", sg + ".surfaceShader")
+        cmds.connectAttr(_file_node(col) + ".outColor", sh + ".color")
+        cmds.sets(cube, edit=True, forceElement=sg)
+        out = os.path.join(self.tmp, "content")
+        written = mx.export_materials([cube], out, "models/heroes_wip/zz/materials/mod")
+        rel = written[sh]
+        self.assertEqual(rel, "models/heroes_wip/zz/materials/mod/mymat.vmat")
+        self.assertEqual(cmds.getAttr(sh + ".s2_material_path"), rel)
+        txt = open(os.path.join(out, *rel.split("/"))).read()
+        self.assertIn('"TextureColor1"\t"models/heroes_wip/zz/materials/mod/mymat_color.png"', txt)
+        self.assertTrue(os.path.isfile(os.path.join(out, "models", "heroes_wip", "zz", "materials", "mod",
+                                                    "mymat_color.png")))
+
+
+def _make_hero_group(workspace, code="zz"):
+    """Tiny synthetic 'hero' (group <code>_hero with the attributes import_hero writes)."""
+    from source2_tools.maya_io import hero_workflow as hw
+    hs = synth.make_scene(["pelvis", "spine_0", "head"], ("hero_a", "hero_b"))
+    res = importer.import_scene(hs, {"name": "%s_hero" % code, "textures": False})
+    g = res["group"]
+    hd = os.path.join(workspace, code, "decompiled")
+    vm = os.path.join(hd, "models", "heroes_wip", code, "%s.vmdl" % code)
+    for a, v in ((hw.ATTR_CODE, code), (hw.ATTR_WS, workspace), (hw.ATTR_VMDL, vm), (hw.ATTR_DIR, hd)):
+        hw._set_str(g, a, v)
+    return res
+
+
+class HeroWorkflowTests(unittest.TestCase):
+    BM = {"ValveBiped.Bip01_Pelvis": "pelvis", "spine": "spine_0", "ValveBiped.Bip01_Head1": "head"}
+
+    def setUp(self):
+        new_scene()
+        self.ws = tempfile.mkdtemp()
+
+    def test_swap_synthetic(self):
+        from source2_tools.maya_io import hero_workflow as hw
+        hero = _make_hero_group(self.ws)
+        cres = importer.import_scene(synth.make_scene(), {"name": "demo_custom"})
+        res = hw.swap(cres["group"], hero["group"], self.BM, mod_name="Demo Mod")
+        self.assertEqual(res["group"].split("|")[-1], "zz_swap")
+        self.assertEqual(len(res["meshes"]), 1)
+        sc = exporter.find_skin_cluster(res["meshes"][0])
+        self.assertTrue(sc)
+        infl = {importer.get_s2_name(j) for j in cmds.skinCluster(sc, query=True, influence=True)}
+        self.assertTrue(infl <= {"pelvis", "spine_0", "head"}, infl)
+        self.assertEqual(sorted(res["materials"].values()),
+                         ["models/heroes_wip/zz/materials/demo_mod/skin_body.vmat",
+                          "models/heroes_wip/zz/materials/demo_mod/spine.vmat"])
+        info = hw.hero_info(res["group"])
+        self.assertEqual(info["codename"], "zz")
+        self.assertEqual(info["vmdl_rel"], "models/heroes_wip/zz/zz.vmdl")
+        # exported material names are .vmat paths (otherwise the compile fails on a missing material)
+        out = exporter.export_scene(meshes=res["meshes"], options={"selection": False})
+        self.assertTrue(all(m.path.endswith(".vmat") for m in out.materials), [m.path for m in out.materials])
+        issues = hw.validate_swap(res["group"])
+        self.assertFalse([i for i in issues if i[0] == "error"], issues)
+        self.assertEqual(hw.find_group("swap").split("|")[-1], "zz_swap")
+
+    def test_swap_unskinned_transfers_from_hero(self):
+        from source2_tools.maya_io import hero_workflow as hw
+        hero = _make_hero_group(self.ws)
+        cube = cmds.duplicate(hero["meshes"][0], name="artist_mesh")[0]
+        cmds.delete(cube, constructionHistory=True)
+        self.assertFalse(exporter.find_skin_cluster(cube))
+        adopted = hw.adopt_meshes([cube])
+        res = hw.swap(adopted["group"], hero["group"], self.BM)
+        self.assertTrue(exporter.find_skin_cluster(res["meshes"][0]))
+
+    def test_validate_flags_non_vmat_material(self):
+        res = importer.import_scene(synth.make_scene(), {})   # shaders carry 'materials/x.vmat'
+        sh = cmds.ls(cmds.listConnections(res["materials"][0] + ".surfaceShader"), materials=True)[0]
+        cmds.setAttr(sh + ".s2_material_path", "materials/old.vmt", type="string")
+        issues = validate.validate_meshes(res["meshes"], None, selection=False)
+        self.assertTrue(any(i[0] == "error" and ".vmat" in i[1] for i in issues), issues)
+
+    def test_empty_selection_raises(self):
+        importer.import_scene(synth.make_scene(), {})
+        cmds.select(clear=True)
+        with self.assertRaises(exporter.ExportError):
+            exporter.export_scene()
+        self.assertTrue(validate.has_errors(validate.validate_meshes()))
+        self.assertEqual(len(exporter.export_scene(options={"selection": False}).meshes), 1)
+
+    def test_merge_root_limits_lookup(self):
+        a = importer.import_scene(synth.make_scene(), {"name": "a"})
+        b = importer.import_scene(synth.make_scene(), {"name": "b"})
+        c = importer.import_scene(synth.make_scene(), {"name": "c", "merge": True, "group": False,
+                                                       "merge_root": b["joints"][0]})
+        self.assertEqual(c["joints"][1], b["joints"][1])
+        self.assertNotEqual(c["joints"][1], a["joints"][1])
+
+    def test_retarget_keeps_shape_when_joints_moved(self):
+        src = importer.import_scene(synth.make_scene(), {})
+        dst = _chain_scene(["root_motion", "pelvis", "spine_0", "head"], [-1, 0, 1, 2],
+                           [(0, 0, 0), (0, 0, 38), (0, 0, 5), (1, 0, 10)])
+        dres = importer.import_scene(dst, {"name": "hero"})
+        cmds.move(0, 10, 0, src["joints"][0], relative=True, worldSpace=True)   # skeleton moved off bind pose
+        mesh = src["meshes"][0]
+        before = cmds.xform(mesh + ".vtx[5]", query=True, worldSpace=True, translation=True)
+        bm = {"ValveBiped.Bip01_Pelvis": "pelvis", "ValveBiped.Bip01_Head1": "head"}
+        skin_tools.retarget_weights_by_bone_map(mesh, bm, dres["joints"][0])
+        after = cmds.xform(mesh + ".vtx[5]", query=True, worldSpace=True, translation=True)
+        self.assertTrue(approx(before, after, 1e-3), (before, after))
+
+
+class PanelTests(unittest.TestCase):
+    def test_wizard_widgets_construct(self):
+        import subprocess
+        r = subprocess.run([sys.executable, os.path.join(HERE, "ui_check.py")], capture_output=True, text=True,
+                           timeout=300)
+        out = (r.stdout or "") + (r.stderr or "")
+        if "SKIP:" in out:
+            self.skipTest(out.strip())
+        self.assertEqual(r.returncode, 0, out[-2000:])
+        self.assertIn("UI OK", out)
+
+
 # ------------------------------------------------------------------------------------ Graves
 @unittest.skipUnless(os.path.isfile(GRAVES), "Graves DMX not present")
 class GravesTests(unittest.TestCase):
@@ -479,7 +683,8 @@ if __name__ == "__main__":
     pats = [a for a in sys.argv[1:] if not a.startswith("-")]
     loader = unittest.TestLoader()
     suite = unittest.TestSuite()
-    for cls in (ConvertTests, RoundTripTests, SkinToolTests, ValidateTests, PluginTests, InstallTests, GravesTests):
+    for cls in (ConvertTests, RoundTripTests, SkinToolTests, ValidateTests, MaterialsExportTests, HeroWorkflowTests,
+                PanelTests, PluginTests, InstallTests, GravesTests):
         for name in loader.getTestCaseNames(cls):
             if not pats or any(p in "%s.%s" % (cls.__name__, name) for p in pats):
                 suite.addTest(cls(name))

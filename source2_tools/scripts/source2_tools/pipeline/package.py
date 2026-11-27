@@ -86,17 +86,71 @@ def stage_files(files: Dict[str, str], staging_dir: str) -> str:
     return staging_dir
 
 
-def build_vpk(files: Dict[str, str], out_vpk: str) -> str:
+MARKER_DIR = "source2_tools/"
+
+
+def build_vpk(files: Dict[str, str], out_vpk: str, mod_name: Optional[str] = None) -> str:
+    """Write the VPK.  With ``mod_name`` a marker file ``source2_tools/<mod>.txt`` is embedded so the
+    package can later be recognised as ours (only such paks may be overwritten / uninstalled)."""
     if not files:
         raise PackageError("nothing to pack")
     bad = [p for p in files if p.endswith(NEVER_SHIP_EXTENSIONS) or not p.endswith(SHIP_EXTENSIONS)]
     if bad:
         raise PackageError("refusing to pack non-shippable files: " + ", ".join(bad[:5]))
-    vpk.write_vpk(out_vpk, files)
+    files = dict(files)
+    marker_src = None
+    if mod_name:
+        slug = re.sub(r"[^0-9a-zA-Z_]+", "_", mod_name).strip("_").lower() or "mod"
+        marker_src = out_vpk + ".marker.tmp"
+        with open(marker_src, "w", encoding="utf-8") as fh:
+            fh.write("source2_tools mod: %s" % slug + chr(10))
+        files[MARKER_DIR + slug + ".txt"] = marker_src
+    try:
+        vpk.write_vpk(out_vpk, files)
+    finally:
+        if marker_src and os.path.isfile(marker_src):
+            os.remove(marker_src)
     problems = vpk.VpkReader(out_vpk).verify()
     if problems:
         raise PackageError("written VPK failed verification: " + "; ".join(problems[:3]))
     return out_vpk
+
+
+def vpk_marker(path: str) -> Optional[str]:
+    """Mod name from the embedded marker of a Source2 Tools VPK, else ``None`` (foreign / unreadable)."""
+    try:
+        names = vpk.VpkReader(path).list(MARKER_DIR)
+    except Exception:  # noqa: BLE001 - foreign or corrupt file
+        return None
+    for n in names:
+        if n.endswith(".txt"):
+            return os.path.splitext(n.rsplit("/", 1)[-1])[0]
+    return None
+
+
+def file_fingerprint(path: str) -> Dict[str, object]:
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return {"size": os.path.getsize(path), "sha256": h.hexdigest()}
+
+
+def is_ours(path: str, record: Optional[dict] = None, mod_name: Optional[str] = None) -> bool:
+    """True when ``path`` carries our marker (and, if given, ``mod_name``) or matches ``record``
+    (``{"size":..,"sha256":..}`` saved when we installed it)."""
+    if not os.path.isfile(path):
+        return False
+    m = vpk_marker(path)
+    if m is not None:
+        return mod_name is None or m == re.sub(r"[^0-9a-zA-Z_]+", "_", mod_name).strip("_").lower()
+    if record and record.get("sha256"):
+        try:
+            return file_fingerprint(path) == {"size": record.get("size"), "sha256": record.get("sha256")}
+        except OSError:
+            return False
+    return False
 
 
 # --------------------------------------------------------------------------- install
@@ -121,8 +175,13 @@ def pick_pak_name(addons_dir: str, preferred: str = "pak03_dir.vpk") -> str:
     raise PackageError("no free pakNN slot in " + addons_dir)
 
 
-def install_vpk(vpk_path: str, deadlock_root: str, name: Optional[str] = None, overwrite: bool = False) -> str:
-    """Copy a built VPK to ``<Deadlock>/game/citadel/addons/<name>`` (name defaults to a free pakNN)."""
+def install_vpk(vpk_path: str, deadlock_root: str, name: Optional[str] = None, overwrite: bool = False,
+                record: Optional[dict] = None, mod_name: Optional[str] = None) -> str:
+    """Copy a built VPK to ``<Deadlock>/game/citadel/addons/<name>`` (name defaults to a free pakNN).
+
+    An existing file is replaced only with ``overwrite=True`` AND when it is ours (marker / ``record``);
+    another mod's pak is never overwritten.
+    """
     addons = paths.deadlock_addons_dir(deadlock_root)
     if not os.path.isdir(os.path.dirname(addons)):
         raise PackageError("Deadlock game folder not found: " + os.path.dirname(addons))
@@ -131,21 +190,38 @@ def install_vpk(vpk_path: str, deadlock_root: str, name: Optional[str] = None, o
     if not _PLAIN_PAK_RE.match(name):
         raise PackageError("VPK name must look like pak03_dir.vpk, got %r" % name)
     dst = os.path.join(addons, name)
-    if os.path.exists(dst) and not overwrite:
-        raise PackageError("%s already exists (pass overwrite=True to replace)" % dst)
+    if os.path.exists(dst):
+        if not overwrite:
+            raise PackageError("%s already exists (pass overwrite=True to replace)" % dst)
+        if not is_ours(dst, record, mod_name):
+            raise PackageError("%s belongs to another mod (no Source2 Tools marker); refusing to overwrite it" % dst)
     shutil.copyfile(vpk_path, dst)
     return dst
 
 
-def uninstall(deadlock_root: str, name: str) -> bool:
-    """Remove ``addons/<name>`` (a plain ``pakNN_dir.vpk`` only).  Returns whether a file was removed."""
+def uninstall(deadlock_root: str, name: str, record: Optional[dict] = None) -> bool:
+    """Remove ``addons/<name>`` (a plain ``pakNN_dir.vpk`` that we installed: marker or ``record`` match).
+
+    Returns whether a file was removed; raises :class:`PackageError` for foreign paks.
+    """
     if not _PLAIN_PAK_RE.match(name):
         raise PackageError("refusing to remove %r (only plain pakNN_dir.vpk names are accepted)" % name)
     dst = os.path.join(paths.deadlock_addons_dir(deadlock_root), name)
-    if os.path.isfile(dst):
-        os.remove(dst)
-        return True
-    return False
+    if not os.path.isfile(dst):
+        return False
+    if not is_ours(dst, record):
+        raise PackageError("%s was not installed by Source2 Tools; remove it manually or with your mod manager" % name)
+    os.remove(dst)
+    return True
+
+
+def find_installed(deadlock_root: str, mod_name: str) -> Optional[str]:
+    """Name of the installed pak carrying our marker for ``mod_name`` (else ``None``)."""
+    addons = paths.deadlock_addons_dir(deadlock_root)
+    for n in installed_paks(deadlock_root):
+        if _PLAIN_PAK_RE.match(n) and is_ours(os.path.join(addons, n), None, mod_name):
+            return n
+    return None
 
 
 def installed_paks(deadlock_root: str) -> List[str]:
@@ -156,7 +232,8 @@ def installed_paks(deadlock_root: str) -> List[str]:
 
 
 def pack_and_install(deadlock_root: str, game_dir: str, vmdl_c: str, custom_outputs: Iterable[str],
-                     work_dir: str, name: Optional[str] = None, overwrite: bool = False) -> Tuple[str, Dict[str, str]]:
+                     work_dir: str, name: Optional[str] = None, overwrite: bool = False,
+                     mod_name: Optional[str] = None, record: Optional[dict] = None) -> Tuple[str, Dict[str, str]]:
     """Convenience: build the ship list, write the VPK in ``work_dir`` and install it.
 
     Returns ``(installed path, ship list)``.
@@ -164,8 +241,8 @@ def pack_and_install(deadlock_root: str, game_dir: str, vmdl_c: str, custom_outp
     files = build_ship_list(game_dir, vmdl_c, custom_outputs, deadlock_root)
     addons = paths.deadlock_addons_dir(deadlock_root)
     name = name or pick_pak_name(addons)
-    built = build_vpk(files, os.path.join(work_dir, name))
-    return install_vpk(built, deadlock_root, name, overwrite), files
+    built = build_vpk(files, os.path.join(work_dir, name), mod_name=mod_name)
+    return install_vpk(built, deadlock_root, name, overwrite, record=record, mod_name=mod_name), files
 
 
 # --------------------------------------------------------------------------- gameinfo.gi

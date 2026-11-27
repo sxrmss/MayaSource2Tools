@@ -211,6 +211,7 @@ def test_vdf_and_settings(tmp_path):
     d = paths.parse_vdf(vdf)
     assert d["libraryfolders"]["0"]["path"] == "C:\\Program Files (x86)\\Steam"
     s = paths.Settings(str(tmp_path / "s" / "settings.json"))
+    assert s["pak_name"] == ""          # no default slot: pick_pak_name chooses a free one
     s["pak_name"] = "pak05_dir.vpk"
     s.save()
     assert paths.Settings(str(tmp_path / "s" / "settings.json"))["pak_name"] == "pak05_dir.vpk"
@@ -271,9 +272,43 @@ def test_pak_names_and_uninstall_guard(tmp_path):
     root = str(tmp_path)
     with pytest.raises(package.PackageError):
         package.uninstall(root, "local-abc_pak07_dir.vpk")
-    assert package.uninstall(root, "pak03_dir.vpk") is True
-    assert package.uninstall(root, "pak03_dir.vpk") is False
+    # a foreign pak (no marker, no record) is never removed or overwritten
+    with pytest.raises(package.PackageError):
+        package.uninstall(root, "pak03_dir.vpk")
+    assert (addons / "pak03_dir.vpk").exists()
     assert (addons / "local-abc_pak07_dir.vpk").exists()
+    assert package.uninstall(root, "pak09_dir.vpk") is False
+
+
+def _tiny_vpk(tmp_path, name, mod_name):
+    src = tmp_path / "src.vmdl_c"
+    src.write_bytes(b"model")
+    return package.build_vpk({"models/x/x.vmdl_c": str(src)}, str(tmp_path / name), mod_name=mod_name)
+
+
+def test_marker_guards_overwrite_and_uninstall(tmp_path):
+    addons = tmp_path / "game" / "citadel" / "addons"
+    addons.mkdir(parents=True)
+    root = str(tmp_path)
+    mine = _tiny_vpk(tmp_path, "built_dir.vpk", "necro_demo")
+    assert package.vpk_marker(mine) == "necro_demo"
+    (addons / "pak03_dir.vpk").write_bytes(b"someone elses mod")
+    with pytest.raises(package.PackageError):
+        package.install_vpk(mine, root, name="pak03_dir.vpk", overwrite=True)
+    assert (addons / "pak03_dir.vpk").read_bytes() == b"someone elses mod"
+    name = package.pick_pak_name(str(addons))
+    assert name == "pak04_dir.vpk"
+    dst = package.install_vpk(mine, root, name=name)
+    assert package.find_installed(root, "necro_demo") == name
+    # re-install over our own pak is fine; another mod's marker is not
+    package.install_vpk(mine, root, name=name, overwrite=True, mod_name="necro_demo")
+    with pytest.raises(package.PackageError):
+        package.install_vpk(mine, root, name=name, overwrite=True, mod_name="other_mod")
+    assert package.uninstall(root, name) is True
+    # a record (size + sha256) also proves ownership of marker-less paks
+    (addons / "pak05_dir.vpk").write_bytes(b"old build")
+    rec = package.file_fingerprint(str(addons / "pak05_dir.vpk"))
+    assert package.uninstall(root, "pak05_dir.vpk", record=rec) is True
 
 
 def test_ship_list_filters(tmp_path):

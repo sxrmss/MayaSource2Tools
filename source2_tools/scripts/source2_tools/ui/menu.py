@@ -82,13 +82,95 @@ def import_model_file():
 
 def import_hero():
     from . import panel
-    panel.show_panel(tab="Hero")
+    panel.show_panel(tab="Model Swap")
+
+
+def _with_progress(title, fn):
+    """Run ``fn(progress, log)`` with a Maya progress window (never a silent freeze)."""
+    gui = not cmds.about(batch=True)
+
+    def progress(frac, text=""):
+        if gui and cmds.progressWindow(query=True, isCancelled=None) is not None:
+            cmds.progressWindow(edit=True, progress=int(100 * frac), status=text or title)
+
+    if gui:
+        cmds.progressWindow(title=title, progress=0, status=title, isInterruptable=False)
+    try:
+        return fn(progress, _msg)
+    finally:
+        if gui:
+            cmds.progressWindow(endProgress=True)
+
+
+def _workspace():
+    from . import panel
+    return panel.workspace_dir()
+
+
+def _hero_group():
+    from ..maya_io import hero_workflow as hw
+    g = hw.find_group("hero")
+    if not g:
+        raise RuntimeError("Import a hero first (Source2 > Model Swap > 1. Import hero).")
+    return g
+
+
+def swap_import_custom():
+    """Step 2: pick a .mdl/.smd/.dmx, fit it to the hero and import it."""
+    from ..maya_io import hero_workflow as hw
+    hero = _hero_group()
+    path = _file_dialog(1, "Import custom model", "Source models (*.mdl *.smd *.dmx);;All files (*.*)")
+    if not path:
+        return None
+    return _with_progress("Import custom model", lambda pr, lg: hw.import_custom_model(
+        path, hero, "valvebiped_to_deadlock", fit=True, log=lg, progress=pr))
+
+
+def swap_use_selected():
+    """Step 2 (alternative): treat the selected meshes as the custom model."""
+    from ..maya_io import hero_workflow as hw
+    _hero_group()
+    res = hw.adopt_meshes(cmds.ls(selection=True, long=True) or [])
+    _msg("custom group %s with %d mesh(es)" % (res["group"], len(res["meshes"])))
+    return res
+
+
+def swap_retarget():
+    """Step 3: pose match + weight retarget with the valvebiped bone map."""
+    from ..maya_io import hero_workflow as hw
+    hero = _hero_group()
+    custom = hw.find_group("custom")
+    if not custom:
+        raise RuntimeError("Import a custom model first (step 2).")
+    return _with_progress("Retarget", lambda pr, lg: hw.swap(custom, hero, "valvebiped_to_deadlock", log=lg,
+                                                              progress=pr))
+
+
+def swap_validate():
+    from ..maya_io import hero_workflow as hw
+    sg = hw.find_group("swap")
+    if not sg:
+        raise RuntimeError("Run the retarget step first.")
+    issues = hw.validate_swap(sg)
+    _msg("validation: " + "; ".join("[%s] %s" % (s.upper(), m) for s, m, _c in issues))
+    if not cmds.about(batch=True):
+        from . import panel
+        panel.show_validation(issues)
+    return issues
+
+
+def importer_name(joint):
+    from ..maya_io import importer
+    return importer.get_s2_name(joint)
 
 
 def export_path(path, selection=True):
     from ..maya_io import exporter, validate
     from ..formats import dmx_model
-    issues = validate.validate_meshes(None, None, selection=selection)
+    from ..maya_io import hero_workflow as hw
+    hero = hw.find_group("hero")
+    names = [importer_name(j) for j in hw._joints_under(hero)] if hero else None
+    issues = validate.validate_meshes(None, names, selection=selection)
     if validate.has_errors(issues):
         _warn("Validation found errors (export continues):\n" + validate.format_issues(issues))
     scene = exporter.export_scene(None, {"selection": selection})
@@ -166,7 +248,7 @@ def validate_selection():
 
 def build_mod():
     from . import panel
-    panel.show_panel(tab="Export & Install")
+    panel.show_panel(tab="Model Swap")
 
 
 def settings():
@@ -193,6 +275,13 @@ def build_menu():
     sub = cmds.menuItem(label="Import", subMenu=True, parent=m, tearOff=True)
     _item("Hero from Deadlock...", import_hero, sub)
     _item("DMX / SMD / MDL file...", import_model_file, sub)
+    sub = cmds.menuItem(label="Model Swap", subMenu=True, parent=m, tearOff=True)
+    _item("1. Import hero...", import_hero, sub)
+    _item("2. Import custom model (auto-fit)...", swap_import_custom, sub)
+    _item("2. Use selected meshes as custom model", swap_use_selected, sub)
+    _item("3. Match pose and retarget weights", swap_retarget, sub)
+    _item("4. Validate swap", swap_validate, sub)
+    _item("5. Build mod...", build_mod, sub)
     sub = cmds.menuItem(label="Export", subMenu=True, parent=m, tearOff=True)
     _item("Export DMX...", export_dmx, sub)
     sub = cmds.menuItem(label="Skin", subMenu=True, parent=m, tearOff=True)
@@ -203,7 +292,6 @@ def build_menu():
     _item("Go to bind pose", go_to_bind_pose, sub)
     cmds.menuItem(divider=True, parent=m)
     _item("Validate", validate_selection, m)
-    _item("Build Mod...", build_mod, m)
     cmds.menuItem(divider=True, parent=m)
     _item("Settings...", settings, m)
     _item("About", about, m)

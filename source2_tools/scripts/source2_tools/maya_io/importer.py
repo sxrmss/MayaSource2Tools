@@ -16,6 +16,7 @@ DEFAULT_OPTIONS = {
     "meshes": True,            # create meshes
     "skin": True,              # bind meshes to joints
     "merge": False,            # reuse already-existing joints matched by s2_name/name
+    "merge_root": "",          # with merge: only look for joints under this root joint (else the whole scene)
     "group": True,             # group everything under a transform named after the model
     "name": "",                # group name (default: from scene.source_path)
     "lock_normals": True,      # keep imported custom normals (False -> unlock)
@@ -76,10 +77,19 @@ def get_s2_name(joint):
 
 
 # --------------------------------------------------------------------------- joints
-def existing_joint_index():
-    """lower-case name (s2_name, sanitized s2_name, short name) -> joint full path."""
+def existing_joint_index(root=None):
+    """lower-case name (s2_name, sanitized s2_name, short name) -> joint full path.
+
+    ``root``: restrict the lookup to this joint and its descendants (so a merge never binds to the joints of
+    another skeleton in the scene).
+    """
     idx = {}
-    for j in cmds.ls(type="joint", long=True) or []:
+    if root:
+        root = cmds.ls(root, long=True)[0]
+        joints = [root] + (cmds.listRelatives(root, allDescendents=True, type="joint", fullPath=True) or [])[::-1]
+    else:
+        joints = cmds.ls(type="joint", long=True) or []
+    for j in joints:
         nm = get_s2_name(j)
         idx.setdefault(nm.lower(), j)
         idx.setdefault(maya_name(nm).lower(), j)
@@ -87,14 +97,14 @@ def existing_joint_index():
     return idx
 
 
-def create_joints(skeleton, parent_obj=None, merge=False):
+def create_joints(skeleton, parent_obj=None, merge=False, merge_root=None):
     """Create joints for ``skeleton`` (scene.Skeleton).  Returns list of full dag path strings
     (index == bone index)."""
     n = len(skeleton.bones)
     paths = [None] * n
     objs = [None] * n
     new_idx = []
-    existing = existing_joint_index() if merge else {}
+    existing = existing_joint_index(merge_root) if merge else {}
     root_parent = parent_obj if parent_obj is not None else om.MObject.kNullObj
     for i, b in enumerate(skeleton.bones):
         if merge:
@@ -344,7 +354,8 @@ def import_scene(scene, options=None):
 
     joint_paths = []
     if (opts.get("skeleton") or opts.get("merge")) and scene.skeleton.bones:
-        joint_paths = create_joints(scene.skeleton, parent_obj, merge=bool(opts.get("merge")))
+        joint_paths = create_joints(scene.skeleton, parent_obj, merge=bool(opts.get("merge")),
+                                    merge_root=opts.get("merge_root") or None)
         result["joints"] = joint_paths
         _log(opts, "joints: %d (%.2fs)" % (len(joint_paths), time.time() - t0))
 

@@ -28,6 +28,7 @@ def sanitize_name(name: str) -> str:
 class HeroMaterial:
     name: str
     color: str = ""                 # absolute path of albedo image (alpha used by alpha test)
+    color_value: tuple = ()         # (r, g, b) constant albedo (0..1) used when there is no color image
     normal: str = ""                # absolute path of tangent-space normal map (optional)
     roughness: float = 0.75
     metalness: float = 0.0
@@ -98,7 +99,8 @@ def write_vmat(mat: HeroMaterial, content_root: str, material_dir_rel: str) -> s
         ("TextureTintMask1", "[0.0 0.0 0.0 0.0]"),
     ]
     color_rel = place(mat.color, "color") if mat.color else ""
-    p.append(("TextureColor1", color_rel or "[0.8 0.8 0.8 0.0]"))
+    const = _vec(tuple(mat.color_value)[:3]) if len(mat.color_value) >= 3 else "[0.8 0.8 0.8 0.0]"
+    p.append(("TextureColor1", color_rel or const))
     if mat.normal:
         p.append(("TextureNormal1", place(mat.normal, "normal")))
     else:
