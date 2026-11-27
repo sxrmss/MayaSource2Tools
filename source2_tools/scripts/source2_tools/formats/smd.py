@@ -3,8 +3,12 @@
 SMD conventions (same as Crowbar / studiomdl / Blender Source Tools):
   * Source space (Z-up, inches); skeleton rotations are RadianEuler (x=roll, y=pitch, z=yaw) local to parent.
   * v=0 at the bottom of the image (identical to the scene convention, no flip).
-  * Triangle winding is the Source (clockwise-front) order; the scene uses counter-clockwise, so the
-    reader / writer swap the 2nd and 3rd corner (same as mdl.py).
+  * Triangle winding: SMD triangles are counter-clockwise-front in file order, i.e. the right-handed face
+    normal of (v0, v1, v2) agrees with the stored vertex normals, the same as the scene.  (Blender Source
+    Tools reads/writes the corners in file order with no reversal; studiomdl flips when compiling to the
+    clockwise MDL.)  Reader and writer therefore keep the corner order.  Checked on a real MDL: with
+    the old swap only 142 of 82548 triangles agreed with their vertex normals.
+  * Weight links summing to < 1: the remainder is assigned to the vertex's parent bone (studiomdl).
 
 Public API:
     read_smd(path, name=None) -> Scene
@@ -66,6 +70,28 @@ _NODE_RE = re.compile(r'^\s*(-?\d+)\s+"([^"]*)"\s+(-?\d+)')
 
 def _f(s: str) -> float:
     return float(s)
+
+
+def _complete_links(links, parent):
+    """studiomdl: weights summing to < 1 give the remainder to the vertex's parent bone; > 1 is normalized."""
+    tot = sum(w for _b, w in links)
+    if not links:
+        return ((parent, 1.0),)
+    if tot > 1.0 + 1e-6:
+        return tuple((b, w / tot) for b, w in links)
+    rem = 1.0 - tot
+    if rem > 1e-6:
+        out = []
+        found = False
+        for b, w in links:
+            if b == parent:
+                w += rem
+                found = True
+            out.append((b, w))
+        if not found:
+            out.append((parent, rem))
+        return tuple(out)
+    return tuple(links)
 
 
 def parse_smd(text: str, name: str = "smd") -> Scene:
@@ -203,21 +229,18 @@ def parse_smd(text: str, name: str = "smd") -> Scene:
             mi = scene.material_index(mname)
             vids = []
             for parent, pos, nrm, uv, links in corners:
-                lk = tuple((remap.get(b, 0), w) for b, w in links if w > 0.0)
+                lk = _complete_links([(remap.get(b, 0), w) for b, w in links if w > 0.0], remap.get(parent, 0))
                 key = (pos, lk)
                 vi = vert_map.get(key)
                 if vi is None:
                     vi = len(mesh.positions)
                     vert_map[key] = vi
                     mesh.positions.append(pos)
-                    tot = sum(w for _b, w in lk) or 1.0
-                    mesh.weights.append([(b, w / tot) for b, w in lk] or [(remap.get(parent, 0), 1.0)])
+                    mesh.weights.append(list(lk))
                 vids.append(vi)
-            a, b, c = vids
-            mesh.faces.append((a, c, b))     # clockwise (Source) -> counter-clockwise
+            mesh.faces.append(tuple(vids))
             mesh.face_materials.append(mi)
-            # corners in the new face order: a, c, b
-            for corner in (corners[0], corners[2], corners[1]):
+            for corner in corners:
                 mesh.normals.append(corner[2])
                 mesh.uvs.append(corner[3])
         scene.meshes.append(mesh)
@@ -284,7 +307,7 @@ def format_smd(scene: Scene, mode: str = "reference", animation: int = 0,
                 # fan-triangulate polygons
                 for k in range(1, nv - 1):
                     out.append(matname)
-                    for ci in (0, k + 1, k):  # counter-clockwise -> Source clockwise order
+                    for ci in (0, k, k + 1):  # fan keeps the (counter-clockwise) polygon order
                         vi = face[ci]
                         pos = m.positions[vi]
                         nrm = m.normals[corner + ci] if m.normals else (0.0, 0.0, 1.0)

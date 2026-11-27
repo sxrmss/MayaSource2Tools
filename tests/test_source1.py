@@ -337,3 +337,64 @@ def test_vtx_layout_detection_rejects_garbage(tmp_path):
     p.write_bytes(bytes(data))
     with pytest.raises(mdl.MdlError):
         mdl._read_vtx_lod0(str(p))
+
+
+# --------------------------------------------------------------------------- SMD winding / weights
+def _smd_file_order_agreement(text):
+    """(agree, disagree): right-handed face normal of the corners in FILE order vs stored vertex normals."""
+    lines = text.split("\n")
+    i = lines.index("triangles") + 1
+    ag = dis = 0
+    while lines[i] != "end":
+        vs = [lines[i + 1 + k].split() for k in range(3)]
+        P = [tuple(map(float, v[1:4])) for v in vs]
+        N = [tuple(map(float, v[4:7])) for v in vs]
+        a = [P[1][j] - P[0][j] for j in range(3)]
+        b = [P[2][j] - P[0][j] for j in range(3)]
+        n = (a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0])
+        d = sum(n[j] * sum(N[k][j] for k in range(3)) for j in range(3))
+        ag += d > 0
+        dis += d < 0
+        i += 4
+    return ag, dis
+
+
+def _quad_scene():
+    from source2_tools.scene import Material, Mesh
+    m = Mesh(name="q", positions=[(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)], faces=[(0, 1, 2, 3)],
+             face_materials=[0], normals=[(0, 0, 1)] * 4, uvs=[(0, 0), (1, 0), (1, 1), (0, 1)],
+             weights=[[(0, 1.0)]] * 4)
+    return Scene(skeleton=Skeleton([Bone("root", -1, (0, 0, 0), (0, 0, 0, 1))]), meshes=[m],
+                 materials=[Material("mat", "materials/mat.vmt")])
+
+
+def test_smd_triangle_winding_matches_vertex_normals():
+    sc = _quad_scene()
+    text = smd.format_smd(sc)
+    assert _smd_file_order_agreement(text) == (2, 0)
+    back = smd.parse_smd(text)
+    f = back.meshes[0].faces
+    assert len(f) == 2 and f[0] == (0, 1, 2)              # scene order preserved (CCW, +Z normal)
+    p = back.meshes[0].positions
+    a = [p[f[0][1]][i] - p[f[0][0]][i] for i in range(3)]
+    b = [p[f[0][2]][i] - p[f[0][0]][i] for i in range(3)]
+    assert a[0] * b[1] - a[1] * b[0] > 0
+
+
+@have_addon
+def test_smd_winding_real_model_agrees_with_normals(scene):
+    ag, dis = _smd_file_order_agreement(smd.format_smd(scene))
+    assert ag > 50 * dis
+
+
+def test_smd_weight_remainder_goes_to_parent_bone():
+    text = ('version 1\nnodes\n0 "a" -1\n1 "b" 0\n2 "c" 0\nend\nskeleton\ntime 0\n'
+            '0 0 0 0 0 0 0\n1 1 0 0 0 0 0\n2 0 1 0 0 0 0\nend\n'
+            'triangles\nm\n'
+            '2 0 0 0 0 0 1 0 0 1 1 0.25\n'          # bone 1 has 0.25 -> remainder 0.75 to parent bone 2
+            '1 1 0 0 0 0 1 1 0 1 0 0.5\n'            # bone 0 has 0.5 -> remainder 0.5 to parent bone 1
+            '0 0 1 0 0 0 1 0 1 0\nend\n')            # no links -> parent 0 fully
+    w = smd.parse_smd(text).meshes[0].weights
+    assert dict(w[0]) == pytest.approx({1: 0.25, 2: 0.75})
+    assert dict(w[1]) == pytest.approx({0: 0.5, 1: 0.5})
+    assert dict(w[2]) == pytest.approx({0: 1.0})
