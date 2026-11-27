@@ -371,7 +371,17 @@ def export_scene(meshes=None, options=None):
     """Gather selected (or all) skinned meshes into a ``scene.Scene`` (Source space).
 
     ``scene.warnings`` (list of str) is attached as an attribute for the caller.
+    Helper bones parked by "Hide Helper Bones" are exported at their real (stored) position.
     """
+    from . import display
+    parked = display.unpark_all()
+    try:
+        return _export_scene(meshes, options)
+    finally:
+        display.park(parked)
+
+
+def _export_scene(meshes=None, options=None):
     opts = dict(DEFAULT_OPTIONS)
     opts.update(parse_options(options) if options else {})
     shapes = gather_meshes(meshes, opts.get("selection", True))

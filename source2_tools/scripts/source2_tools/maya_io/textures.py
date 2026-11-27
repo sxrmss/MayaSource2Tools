@@ -773,8 +773,9 @@ def check_uvs(meshes, margin=1e-4):
         mk("outside_0_1", "warn", "UVs outside 0..1",
            "Deadlock tiles textures fine, but painting in Photoshop expects the 0..1 tile; UV snapshots cut these off.",
            outside),
-        mk("flipped", "warn", "Flipped UV faces (negative area)",
-           "Mirrored/flipped UVs make normal maps and text look wrong (lighting reversed); fine for symmetric colour only.",
+        mk("flipped", "info", "Mirrored UV faces (negative area)",
+           "Normal for symmetric models that share texture space between both halves. Only a concern for text/decals "
+           "or if the normal map shading looks inverted on one side.",
            flipped),
         mk("zero_area", "warn", "Zero-area UV faces",
            "UV faces collapsed to a line/point: they show a single texel.", zero),

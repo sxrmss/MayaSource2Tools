@@ -206,6 +206,40 @@ class HelperBoneTests(unittest.TestCase):
         helpers = display.classify_helper_joints()
         self.assertFalse(any(h.endswith("aim_hand_L") for h in helpers))
 
+    def test_hide_parks_on_parent_and_export_uses_real_position(self):
+        wj = self._by_name("weapon_target_extra")
+        hand = self._by_name("hand_L")
+        real = cmds.xform(wj, query=True, worldSpace=True, translation=True)
+        display.toggle_helper_bones()
+        parked = cmds.xform(wj, query=True, worldSpace=True, translation=True)
+        hand_p = cmds.xform(hand, query=True, worldSpace=True, translation=True)
+        self.assertTrue(all(abs(a - b) < 1e-4 for a, b in zip(parked, hand_p)), (parked, hand_p))  # no long line
+        sc = exporter.export_scene(meshes=self.hero["meshes"], options={"selection": False})
+        bi = sc.skeleton.index("weapon_target_extra")
+        self.assertGreaterEqual(bi, 0)
+        from source2_tools.maya_io import convert
+        wpos = sc.skeleton.world_transforms()[bi][0]
+        m = convert.pos_to_maya(wpos)
+        self.assertTrue(all(abs(a - b) < 1e-2 for a, b in zip(m, real)), (m, real))       # exported at real spot
+        self.assertTrue(display.is_parked(wj))                                              # still hidden after export
+        display.toggle_helper_bones()                                                       # show again
+        back = cmds.xform(wj, query=True, worldSpace=True, translation=True)
+        self.assertTrue(all(abs(a - b) < 1e-4 for a, b in zip(back, real)), (back, real))
+        self.assertFalse(display.is_parked(wj))
+
+    def test_bind_unparks_helpers_first(self):
+        from source2_tools.maya_io import skin_tools
+        wj = self._by_name("weapon_target_extra")
+        real = cmds.xform(wj, query=True, worldSpace=True, translation=True)
+        display.toggle_helper_bones()
+        self.assertTrue(display.is_parked(wj))
+        rec = skin_tools.capture_skin(self.hero["meshes"][0])
+        skin_tools.remove_skin(self.hero["meshes"][0])
+        skin_tools.restore_skin(self.hero["meshes"][0], rec)
+        self.assertFalse(display.is_parked(wj))
+        now = cmds.xform(wj, query=True, worldSpace=True, translation=True)
+        self.assertTrue(all(abs(a - b) < 1e-4 for a, b in zip(now, real)), (now, real))
+
     def test_command_button(self):
         res = commands.hide_helper_bones()
         self.assertGreaterEqual(res["count"], 1)

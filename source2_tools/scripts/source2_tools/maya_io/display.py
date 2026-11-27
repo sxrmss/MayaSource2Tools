@@ -5,7 +5,8 @@ vertex.  Many of them sit at the origin, so they draw long bone lines across the
 finds them and ``toggle_helper_bones`` switches their ``drawStyle`` between *None* (2) and *Bone* (0).
 
 Note (Maya 2027 / Viewport 2.0, verified): drawStyle None hides the helper's own joint, but the bone line a *visible
-parent* draws to it may still show; hiding that line needs the parent's drawStyle (not touched: it deforms).
+parent* draws to it still shows.  So hiding also "parks" the helper on its parent (see :func:`park`); the real
+position is stored and always used by the exporter.
 """
 from __future__ import annotations
 
@@ -67,6 +68,9 @@ def classify_helper_joints(joints=None):
     for j in joints:
         if j in deforming:
             continue
+        if is_parked(j):            # hidden earlier: no longer at the origin, but still a helper
+            helpers.append(j)
+            continue
         name = _short(j)
         named = bool(HELPER_RE.search(name))
         far = False
@@ -84,9 +88,59 @@ def classify_helper_joints(joints=None):
     return helpers
 
 
+PARK_ATTR = "s2_park_t"
+
+
 def helper_state(helpers):
     """True when every helper is currently hidden (drawStyle None)."""
     return bool(helpers) and all(cmds.getAttr(j + ".drawStyle") == DRAW_NONE for j in helpers)
+
+
+def is_parked(j):
+    return cmds.attributeQuery(PARK_ATTR, node=j, exists=True)
+
+
+def park(joints):
+    """Display-only: move helper joints onto their parent (translate 0) so the PARENT stops drawing a long bone line
+    to them (a joint's bone line is drawn by its parent, so drawStyle on the helper alone can't hide it).  The real
+    translate is kept in ``s2_park_t``; :func:`unpark` restores it and the exporter always writes the real value.
+    These joints never skin a vertex and in game their positions come from the animations, so this changes nothing
+    in the mod."""
+    done = []
+    for j in joints or []:
+        if not cmds.objExists(j) or is_parked(j):
+            continue
+        try:
+            t = cmds.getAttr(j + ".translate")[0]
+            cmds.addAttr(j, longName=PARK_ATTR, attributeType="double3")
+            for ax in "XYZ":
+                cmds.addAttr(j, longName=PARK_ATTR + ax, attributeType="double", parent=PARK_ATTR)
+            cmds.setAttr(j + "." + PARK_ATTR, t[0], t[1], t[2], type="double3")
+            cmds.setAttr(j + ".translate", 0.0, 0.0, 0.0)
+            done.append(j)
+        except Exception:
+            pass     # locked / connected translate: leave it where it is
+    return done
+
+
+def unpark(joints):
+    done = []
+    for j in joints or []:
+        if not cmds.objExists(j) or not is_parked(j):
+            continue
+        t = cmds.getAttr(j + "." + PARK_ATTR)[0]
+        try:
+            cmds.setAttr(j + ".translate", t[0], t[1], t[2])
+            cmds.deleteAttr(j + "." + PARK_ATTR)
+            done.append(j)
+        except Exception:
+            pass
+    return done
+
+
+def unpark_all():
+    """Restore every parked helper (e.g. before export).  Returns the list so it can be re-parked."""
+    return unpark([j for j in (cmds.ls(type="joint", long=True) or []) if is_parked(j)])
 
 
 def set_helper_bones(helpers, hidden):
@@ -95,6 +149,11 @@ def set_helper_bones(helpers, hidden):
             cmds.setAttr(j + ".drawStyle", DRAW_NONE if hidden else DRAW_BONE)
         except Exception:
             pass     # locked / connected drawStyle: leave it alone
+    # park parents before children is irrelevant (translate 0 is parent-relative); restore children last
+    if hidden:
+        park(helpers)
+    else:
+        unpark(list(reversed(helpers)))
     return len(helpers)
 
 

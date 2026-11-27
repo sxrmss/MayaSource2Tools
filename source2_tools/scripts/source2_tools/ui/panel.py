@@ -99,6 +99,9 @@ class WizardPanel(QtWidgets.QWidget):
                 if ("tab_" + name) not in str(e):
                     self.log("tab %s failed to import: %s" % (name, e))
                 continue
+            except Exception as e:  # noqa: BLE001 - one broken tab must not break the whole panel
+                self.log("tab %s failed to import: %s\n%s" % (name, e, traceback.format_exc()))
+                continue
             try:
                 self.tabs.addTab(mod.build_tab(self), getattr(mod, "TITLE", name.title()).replace("&", "&&"))  # "&&": literal ampersand, not a mnemonic
             except Exception as e:  # noqa: BLE001

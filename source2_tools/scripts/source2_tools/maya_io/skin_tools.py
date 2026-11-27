@@ -108,8 +108,20 @@ def go_to_bind_pose(joints_or_root=None):
 
 
 # --------------------------------------------------------------------------- bind
+def _unpark_helpers():
+    """Helper bones hidden with "Hide Helper Bones" are parked on their parent; a new bind pose must be taken with
+    every joint at its real position, so restore them first (they stay visible afterwards)."""
+    from . import display
+    for j in display.unpark_all():
+        try:
+            cmds.setAttr(j + ".drawStyle", display.DRAW_BONE)
+        except Exception:
+            pass
+
+
 def bind_to_skeleton(mesh, root_joint, max_influences=4):
     """Bind ``mesh`` to ``root_joint`` and all its descendant joints.  Returns skinCluster name."""
+    _unpark_helpers()
     tr = _transform_of(mesh)
     old = find_skin_cluster(tr)
     if old:
@@ -239,6 +251,7 @@ def compute_retargeted_weights(skin, mesh, bone_map, dst_root, max_influences=4,
 
 def apply_vertex_weights(mesh, per_vertex, max_influences=4, skin_name=None):
     """Create a skinCluster on ``mesh`` (unskinned) from per-vertex [(joint_path, w)] lists."""
+    _unpark_helpers()
     tr = _transform_of(mesh)
     used = []
     seen = set()
@@ -495,6 +508,7 @@ def capture_skin(mesh):
 
 def restore_skin(mesh, rec, max_influences=None):
     """Rebuild the skinCluster from :func:`capture_skin` data at the joints' CURRENT pose (new bind pose)."""
+    _unpark_helpers()
     tr = _transform_of(mesh)
     mx = int(max_influences or rec.get("max", 4))
     infl = [j for j in rec["influences"] if cmds.objExists(j)]
