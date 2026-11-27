@@ -65,6 +65,17 @@ def _get_str(node, attr, default=""):
     return default
 
 
+def _png_has_alpha(path):
+    """True when the image at ``path`` has real (non-opaque) alpha pixels; unreadable formats -> True."""
+    if not path or not os.path.isfile(path):
+        return False
+    try:
+        from .materials_export import image_alpha_info
+        return bool(image_alpha_info(path)[0])
+    except Exception:
+        return True
+
+
 def _set_flag(node, attr, value):
     if not cmds.attributeQuery(attr, node=node, exists=True):
         cmds.addAttr(node, longName=attr, attributeType="bool")
@@ -329,8 +340,13 @@ def import_custom_model(path, hero_group, bone_map_name="valvebiped_to_deadlock"
             continue
         shaders = cmds.ls(cmds.listConnections(sg + ".surfaceShader", source=True, destination=False) or [],
                           materials=True)
+        color_tex = ""
+        if i < len(scene.materials):
+            color_tex = scene.materials[i].textures.get("color", "")
         for sh in shaders:
-            if fl.get("alphatest") or fl.get("translucent"):
+            # GMod VMTs often set $alphatest on materials whose texture has no alpha at all; alpha testing those
+            # in Deadlock's pbr shader produces speckled holes, so only honour it when the texture has alpha.
+            if (fl.get("alphatest") or fl.get("translucent")) and _png_has_alpha(color_tex):
                 _set_flag(sh, "s2_alpha_test", True)
             if fl.get("nocull"):
                 _set_flag(sh, "s2_double_sided", True)

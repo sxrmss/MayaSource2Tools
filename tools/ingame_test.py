@@ -9,6 +9,21 @@ launch via Steam (-applaunch 1422450 ...) -> load map dl_midtown -> dismiss popu
 `selecthero hero_necro` via the in-game console (SendInput) -> camera shots -> grab
 console.log -> quit/kill -> ALWAYS remove the VPK + cfg (finally block).
 
+DISCOVERED CONSOLE COMMANDS (verified empirically in-game; `find <str>` output is only visible ON SCREEN,
+console.log does NOT capture console command output, so screenshot the open console to read it):
+  citadel_create_unit hero_necro 1   spawns a second (bot) copy of the hero ~at the crosshair, standing idle and
+                                     FACING the player -> gives a real FRONT view (team 1 = same team; needs sv_cheats)
+  citadel_hud_visible 0 + citadel_photomode_enabled 1   hides all HUD / health bars / names (cl_drawhud 0 does NOT work)
+  citadel_camera_overrides_enabled 1 and citadel_camera_override_{x,y,z}_offset / _fov / _pivot_{x,y,z}_offset
+                                     x = forward(+)/back(-) along view (default -135), y = lateral, z = up; fov default 90.
+                                     With overrides on, x=-40,y=-34 puts the camera ~3-4 m in front of the bot; x=+40
+                                     is a close-up on head/torso; x>=70 clips into the model.
+  setang <pitch> <yaw> 0             turns the player view (player hero is hidden/behind when camera is pushed forward)
+  +forward / SendInput W held        walk animation for the walk_<n> frames (player, seen from behind)
+  citadel_spawn_all_heroes_in_a_line (cheat) spawns every hero -> too noisy, not used.
+  Other cvars found: citadel_bot_practice_opponent, citadel_spawn_practice_bots(_count), spawn_hero_testing_controller,
+                     citadel_hero_testing_*, citadel_bot_forward_back / zig_zag / jump (bot movement).
+
 Screenshots are taken with a screen grab of the game client area (the game must be
 foreground / unobscured; the harness forces it to the front).  The game window must
 not be covered by anything while shots are taken: don't touch the PC for ~2 minutes.
@@ -59,6 +74,7 @@ def _send_key(scan, up=False):
 
 SC = {";": 0x27, "`": 0x29, "enter": 0x1C, "esc": 0x01, " ": 0x39, "-": 0x0C, ".": 0x34, "_": 0x0C, "0": 0x0B,
       "f5": 0x3F, "f6": 0x40, "f7": 0x41, "f8": 0x42}
+SC.update({"=": 0x0D, "/": 0x35, ",": 0x33, "'": 0x28, "[": 0x1A, "]": 0x1B, "\\": 0x2B})
 for n, c in enumerate("1234567890"):
     SC[c] = 0x02 + n if c != "0" else 0x0B
 for c, s in zip("qwertyuiop", range(0x10, 0x1A)): SC[c] = s
@@ -78,6 +94,8 @@ def type_text(t):
     for ch in t:
         if ch == "_":
             press("-", shift=True)
+        elif ch == "+":
+            press("=", shift=True)
         elif ch.isupper():
             press(ch.lower(), shift=True)
         else:
@@ -102,6 +120,8 @@ def game_hwnd():
 
 
 def focus(h):
+    if win32gui.GetForegroundWindow() == h and not win32gui.IsIconic(h):
+        return True  # fast path (saves ~0.4 s per call)
     if win32gui.IsIconic(h): win32gui.ShowWindow(h, win32con.SW_RESTORE)
     try:
         fg = win32gui.GetForegroundWindow()
@@ -121,7 +141,7 @@ def client_rect(h):
 
 
 def shot(h, path):
-    focus(h); time.sleep(0.3)
+    focus(h); time.sleep(0.15)
     ImageGrab.grab(client_rect(h), all_screens=True).convert("RGB").save(path)
     print("  shot ->", path)
 
@@ -165,6 +185,7 @@ def main():
     ap.add_argument("--map", default="dl_midtown")
     ap.add_argument("--hero", default="hero_necro")
     ap.add_argument("--timeout", type=int, default=170, help="overall seconds budget")
+    ap.add_argument("--shots", default="legacy", choices=["legacy", "front"])
     ap.add_argument("--probe", action="store_true", help="experiment mode: stay open after setup (debug)")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
@@ -191,7 +212,7 @@ def main():
         if not h: raise RuntimeError("no game window")
         ok = wait_for(lambda: "GameInProgress" in log_text() and "Created physics" in log_text(), 90, "map load")
         if not ok: raise RuntimeError("map did not load (crash?)")
-        time.sleep(6)
+        time.sleep(3)
         print("map loaded; focus:", focus(h), "client", client_rect(h))
         do_session(a, h)
     except Exception as e:
@@ -221,7 +242,7 @@ def dismiss_popup(h):
     click(l + .4996 * w, t + .547 * hh); time.sleep(1.5)
 
 
-SHOTS = [  # name, x_offset(-=further behind), y_offset(lateral), yaw
+SHOTS = [  # legacy: name, x_offset(-=further behind), y_offset(lateral), yaw
     ("back",        -200,    0,   0),
     ("back_left",   -140,   90,   0),
     ("back_right",  -140,  -90,   0),
@@ -232,16 +253,62 @@ SHOTS = [  # name, x_offset(-=further behind), y_offset(lateral), yaw
 ERR_RE = re.compile(r"necro|vmdl|vmat|vmesh|vnmskel|skeleton|material|shader|Failed loading|ERROR_|Warning|crash", re.I)
 
 
+def hold_key(h, key, secs):
+    focus(h); _send_key(SC[key]); time.sleep(secs); _send_key(SC[key], True)
+
+
+def cam(h, x, y, z, fov=90, wait=1.6):
+    console(h, f"citadel_camera_override_x_offset {x}; citadel_camera_override_y_offset {y}; "
+               f"citadel_camera_override_z_offset {z}; citadel_camera_override_fov {fov}", wait=wait)
+
+
+def grab(h, path):
+    ImageGrab.grab(client_rect(h), all_screens=True).convert("RGB").save(path)
+    print("  shot ->", path)
+
+
+def do_front(a, h, p):
+    # 1) player hero from behind (HUD hidden; photomode would hide the player model, so it is off here)
+    console(h, "citadel_hud_visible 0; citadel_hud_hide_own_health 1; citadel_camera_overrides_enabled 1", wait=0.8)
+    cam(h, -150, -34, 0, 70, wait=1.0); shot(h, p("back"))
+    cam(h, -90, -34, 10, 55, wait=1.0); shot(h, p("back_close"))
+    # 2) spawn a bot copy at the crosshair; it stands facing us -> front views. photomode hides our own
+    #    model + nameplates, so the camera can be pushed through the player.
+    console(h, "citadel_camera_overrides_enabled 0; citadel_create_unit " + a.hero + " 1", wait=3.5)
+    console(h, "citadel_photomode_enabled 1; citadel_camera_overrides_enabled 1", wait=0.3)
+    cam(h, -10, FY, -5, 58, wait=0.8); shot(h, p("front_full"))
+    cam(h, 20, FY, -20, 50, wait=0.8); shot(h, p("front_close"))
+    cam(h, 25, FY, 14, 28, wait=0.8); shot(h, p("front_face"))
+    cam(h, -10, FY + 45, -5, 58, wait=0.8); shot(h, p("front_34"))
+    # 3) walking frames: turn around into the open hall, hold W, grab quickly (bot is behind us)
+    console(h, "citadel_photomode_enabled 0; citadel_camera_overrides_enabled 0; setang 0 180 0", wait=1.0)
+    cam_on = "citadel_camera_overrides_enabled 1; citadel_camera_override_x_offset -130; "              "citadel_camera_override_y_offset -34; citadel_camera_override_z_offset 0; citadel_camera_override_fov 75"
+    console(h, cam_on, wait=0.8)
+    focus(h); _send_key(SC["w"])
+    try:
+        time.sleep(0.4)
+        for n in range(4):
+            grab(h, p(f"walk_{n}")); time.sleep(0.3)
+    finally:
+        _send_key(SC["w"], True)
+
+
+FY = -30
+
+
 def do_session(a, h):
     p = lambda n: os.path.join(a.out, f"{a.label}_{n}.png")
     dismiss_popup(h)
     console(h, f"selecthero {a.hero}", wait=1)
     wait_for(lambda: f"Loaded hero" in log_text() and "respawned" in log_text().split("Loaded hero")[-1], 20, "hero load")
-    time.sleep(5)  # let the model + camera poses settle
-    console(h, "citadel_camera_overrides_enabled 1")
-    for name, x, y, yaw in SHOTS:
-        console(h, f"citadel_camera_override_x_offset {x}; citadel_camera_override_y_offset {y}; setang 0 {yaw} 0", wait=1.5)
-        shot(h, p(name))
+    time.sleep(3)  # let the model + camera poses settle
+    if a.shots == "front":
+        do_front(a, h, p)
+    else:
+        console(h, "citadel_camera_overrides_enabled 1")
+        for name, x, y, yaw in SHOTS:
+            console(h, f"citadel_camera_override_x_offset {x}; citadel_camera_override_y_offset {y}; setang 0 {yaw} 0", wait=1.5)
+            shot(h, p(name))
     # summary of suspicious console lines
     txt = log_text()
     hits = [l for l in txt.splitlines() if ERR_RE.search(l) and "IsTargetNecro" not in l and "ui_hero" not in l]
