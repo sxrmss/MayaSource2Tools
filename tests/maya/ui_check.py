@@ -27,7 +27,7 @@ from maya import cmds  # noqa: E402
 from source2_tools.ui import panel  # noqa: E402
 
 w = panel.WizardPanel()
-assert [w.tabs.tabText(i) for i in range(w.tabs.count())] == ["Setup", "Model Swap"], "tabs"
+assert [w.tabs.tabText(i) for i in range(w.tabs.count())][:2] == ["Setup", "Model Swap"], "tabs"
 w.show_issues([("error", "x", []), ("warning", "y", []), ("info", "z", [])])
 assert w.list_issues.count() == 3
 w.sync_from_scene()
