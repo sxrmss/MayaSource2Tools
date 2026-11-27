@@ -17,7 +17,7 @@ import subprocess
 import sys
 import time
 
-REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+REPO = os.environ.get("S2_REPO") or os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 MAYA = os.environ.get("S2_MAYA_EXE", r"C:\Program Files\Autodesk\Maya2027\bin\maya.exe")
 
 BOOT = r'''

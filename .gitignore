@@ -10,3 +10,4 @@ exceptions.txt
 research/ingame/*.log
 research/ingame/_vpk/
 research/ingame/_probe*/
+dist/

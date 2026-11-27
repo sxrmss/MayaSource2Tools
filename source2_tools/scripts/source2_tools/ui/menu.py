@@ -319,7 +319,27 @@ def build_menu():
     _item("Rebuild Source2 shelf", rebuild_shelf, sub)
     _item("Save Source2 shelf as a shelf file", save_shelf, sub)
     _item("About", about, sub)
+    cmds.menuItem(divider=True, parent=m)
+    _item("Uninstall Source2 Tools...", uninstall_plugin, m)
     return m
+
+
+def uninstall_plugin():
+    """Remove the installed plug-in (shelf, .mod, copied module); the user restarts Maya afterwards."""
+    import importlib.util
+    import os
+    r = cmds.confirmDialog(title="Uninstall Source2 Tools",
+                           message="Remove Source2 Tools (shelf, menu and installed files)?\nYour scenes and mods are kept.",
+                           button=["Uninstall", "Cancel"], defaultButton="Cancel", cancelButton="Cancel")
+    if r != "Uninstall":
+        return
+    here = os.path.dirname(os.path.abspath(__file__))
+    path = os.path.normpath(os.path.join(here, "..", "..", "..", "install", "install.py"))
+    spec = importlib.util.spec_from_file_location("source2_tools_install", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.uninstall_in_maya()
+    remove_menu()
 
 
 def remove_menu():

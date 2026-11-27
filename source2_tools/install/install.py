@@ -136,6 +136,26 @@ def uninstall_shelf():
     return s2shelf.delete_shelf_file()
 
 
+def uninstall_in_maya():
+    """Inside Maya: turn off auto-load, remove the shelf, the .mod file and the copied module folder.
+    The plug-in stays loaded until Maya restarts (its files can't be unloaded mid-session reliably)."""
+    from maya import cmds
+    try:
+        cmds.pluginInfo(PLUGIN_FILE, edit=True, autoload=False)
+        cmds.pluginInfo(savePluginPrefs=True)
+    except Exception:
+        pass
+    try:
+        uninstall_shelf()
+    except Exception:
+        pass
+    removed = uninstall_files()
+    msg = "Source2 Tools removed. Restart Maya to finish.\n" + ("\n".join(removed) or "(no installed files found)")
+    if not cmds.about(batch=True):
+        cmds.confirmDialog(title="Source2 Tools", message=msg, button=["OK"])
+    return removed
+
+
 def _plugin_known():
     from maya import cmds
     return PLUGIN_FILE in (cmds.pluginInfo(query=True, listPlugins=True) or [])
