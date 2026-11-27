@@ -270,3 +270,70 @@ def test_resolve_textures_and_all_vtfs(tmp_path):
             assert len(img.rgba) == img.width * img.height * 4
             n += 1
     assert n == 26
+
+
+# --------------------------------------------------------------------------- VTX layouts (synthetic)
+def _build_vtx(extended):
+    """Tiny VTX v7: 1 bodypart/model/LOD/mesh with 2 strip groups of 2 trilist strips each."""
+    sg_size, st_size = (33, 35) if extended else (25, 27)
+    groups = [  # (orig vertex ids, [strip index lists])
+        ([10, 11, 12, 13], [[0, 1, 2], [0, 2, 3]]),
+        ([20, 21, 22], [[0, 1, 2], [2, 1, 0]]),
+    ]
+    body = bytearray()
+    heads = []
+    nsg = len(groups)
+    pos = nsg * sg_size           # payload start relative to first group; recomputed per group below
+    payloads = []
+    for gi, (vids, strips) in enumerate(groups):
+        go = gi * sg_size
+        verts = b"".join(struct.pack("<3BBH3B", 0, 0, 0, 1, v, 0, 0, 0) for v in vids)
+        flat = [i for s in strips for i in s]
+        idx = struct.pack("<%dH" % len(flat), *flat)
+        vo = pos - go
+        io = vo + len(verts)
+        so = io + len(idx)
+        strip_b = b""
+        off = 0
+        for s in strips:
+            h = struct.pack("<iiiihBii", len(s), off, len(vids), 0, 1, 1, 0, 0)
+            if extended:
+                h += struct.pack("<ii", 0, 0)
+            assert len(h) == st_size
+            strip_b += h
+            off += len(s)
+        h = struct.pack("<6iB", len(vids), vo, len(flat), io, len(strips), so, 0)
+        if extended:
+            h += struct.pack("<ii", 0, 0)
+        assert len(h) == sg_size
+        heads.append(h)
+        blob = verts + idx + strip_b
+        payloads.append(blob)
+        pos += len(blob)
+    sg_block = b"".join(heads) + b"".join(payloads)
+    mesh_hdr = struct.pack("<iiB", nsg, 9, 0)
+    lod_hdr = struct.pack("<iif", 1, 12, 0.0)
+    model_hdr = struct.pack("<ii", 1, 8)
+    bp_hdr = struct.pack("<ii", 1, 8)
+    # layout: file header(36) | bodypart(8) | model(8) | lod(12) | mesh(9) | strip groups
+    # offsets: bodypart->model 8, model->lod 8, lod->mesh 12, mesh->groups 9
+    hdr = struct.pack("<iiHHiiiiii", 7, 0, 0, 0, 0, 0, 1, 0, 1, 36)
+    return hdr + bp_hdr + model_hdr + lod_hdr + mesh_hdr + sg_block
+
+
+@pytest.mark.parametrize("extended", [False, True])
+def test_vtx_strip_group_layouts(tmp_path, extended):
+    p = tmp_path / "t.dx90.vtx"
+    p.write_bytes(_build_vtx(extended))
+    res = mdl._read_vtx_lod0(str(p))
+    groups = res[0][0][0]
+    assert groups == [[(10, 11, 12), (10, 12, 13)], [(20, 21, 22), (22, 21, 20)]]
+
+
+def test_vtx_layout_detection_rejects_garbage(tmp_path):
+    p = tmp_path / "bad.dx90.vtx"
+    data = bytearray(_build_vtx(False))
+    data[-40:] = b"\xff" * 40            # corrupt strip headers -> neither layout validates
+    p.write_bytes(bytes(data))
+    with pytest.raises(mdl.MdlError):
+        mdl._read_vtx_lod0(str(p))

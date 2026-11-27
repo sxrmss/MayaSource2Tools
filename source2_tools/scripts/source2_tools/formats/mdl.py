@@ -168,6 +168,43 @@ def _read_vvd(path: str, checksum: int):
 
 
 # --------------------------------------------------------------------------- VTX
+# (StripGroupHeader size, StripHeader size): classic = 25/27, extended (CS:GO-era, + topology fields) = 33/35
+_VTX_LAYOUTS = ((25, 27), (33, 35))
+
+
+def _vtx_layout_ok(d: bytes, base: int, nsg: int, sg_size: int, strip_size: int) -> bool:
+    """True when every strip group / strip header at ``base`` parses to in-bounds offsets and counts."""
+    n = len(d)
+    if base < 0 or base + nsg * sg_size > n:
+        return False
+    for g in range(nsg):
+        go = base + g * sg_size
+        nv, vo, ni, io, ns, so = struct.unpack_from("<6i", d, go)
+        if min(nv, vo, ni, io, ns, so) < 0 or ns > 0xFFFF or nv > 0xFFFF * 4 or ni > 0xFFFFFF:
+            return False
+        if go + vo + nv * 9 > n or go + io + ni * 2 > n or go + so + ns * strip_size > n:
+            return False
+        for s in range(ns):
+            sni, sio, snv, svo = struct.unpack_from("<4i", d, go + so + s * strip_size)
+            if min(sni, sio, snv, svo) < 0 or sio + sni > ni or svo + snv > nv:
+                return False
+    return True
+
+
+def _detect_vtx_layout(d: bytes, base: int, nsg: int) -> Tuple[int, int]:
+    """(strip group header size, strip header size): try the classic 25/27 layout first and accept it only
+    if everything validates inside the file; otherwise the extended 33/35 layout."""
+    if nsg <= 0:
+        return _VTX_LAYOUTS[0]
+    for sg_size, strip_size in _VTX_LAYOUTS:
+        try:
+            if _vtx_layout_ok(d, base, nsg, sg_size, strip_size):
+                return sg_size, strip_size
+        except struct.error:
+            continue
+    raise MdlError("VTX strip groups do not parse with either the 25- or 33-byte header layout")
+
+
 def _read_vtx_lod0(path: str):
     """Return per bodypart, per model: list of meshes; each mesh = list of (strip-group triangle lists).
 
@@ -194,19 +231,15 @@ def _read_vtx_lod0(path: str):
                     me = lo + meshoff + k * 9
                     nsg, sgoff = struct.unpack_from("<ii", d, me)
                     groups = []
-                    sg_size = 25
-                    if nsg > 0:
-                        v0 = struct.unpack_from("<i", d, me + sgoff + 4)[0]
-                        if v0 % nsg == 0 and v0 // nsg in (25, 33):
-                            sg_size = v0 // nsg
+                    sg_size, strip_size = _detect_vtx_layout(d, me + sgoff, nsg)
                     for g in range(nsg):
                         go = me + sgoff + g * sg_size
                         nv, vo, ni, io, ns, so = struct.unpack_from("<6i", d, go)
                         vorig = [struct.unpack_from("<H", d, go + vo + j * 9 + 4)[0] for j in range(nv)]
                         tris = []
                         for s in range(ns):
-                            sp = go + so + s * 27
-                            sni, sio, _snv, _svo, _sbones, sflags = struct.unpack_from("<iiihhB"[:-1] if False else "<iiiihB", d, sp)
+                            sp = go + so + s * strip_size
+                            sni, sio, _snv, _svo, _sbones, sflags = struct.unpack_from("<iiiihB", d, sp)
                             idx = struct.unpack_from("<%dH" % sni, d, go + io + sio * 2)
                             if sflags & 1:  # trilist
                                 for j in range(0, sni - 2, 3):
