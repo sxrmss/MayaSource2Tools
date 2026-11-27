@@ -2,7 +2,7 @@
 
     [1] pick a hero -> Import hero
     [2] Import custom model (.mdl/.smd/.dmx, auto-fit) -- or use meshes already selected in Maya
-    [3] bone map -> Match pose & retarget weights
+    [3] bone map -> Fit skeleton & bind (hero skeleton is fitted onto your model; the mesh is not re-posed)
     [4] Validate (click an issue to select the offending components)
     [5] Build mod: name, hero meshes to replace, Install checkbox, Build + log; installed paks / uninstall
 
@@ -100,7 +100,7 @@ class WizardPanel(QtWidgets.QWidget):
                     self.log("tab %s failed to import: %s" % (name, e))
                 continue
             try:
-                self.tabs.addTab(mod.build_tab(self), getattr(mod, "TITLE", name.title()))
+                self.tabs.addTab(mod.build_tab(self), getattr(mod, "TITLE", name.title()).replace("&", "&&"))  # "&&": literal ampersand, not a mnemonic
             except Exception as e:  # noqa: BLE001
                 self.log("tab %s failed: %s\n%s" % (name, e, traceback.format_exc()))
 
@@ -277,7 +277,7 @@ class WizardPanel(QtWidgets.QWidget):
         l.addWidget(self.lbl_custom)
 
         # [3] retarget
-        l = self._box(v, "3  Retarget to the hero skeleton")
+        l = self._box(v, "3  Fit the hero skeleton to the model and bind")
         row = QtWidgets.QHBoxLayout()
         row.addWidget(QtWidgets.QLabel("Bone map:"))
         self.cmb_map = QtWidgets.QComboBox()
@@ -288,7 +288,12 @@ class WizardPanel(QtWidgets.QWidget):
             self.log("bone maps: %s" % e)
         row.addWidget(self.cmb_map, 1)
         l.addLayout(row)
-        self.btn_retarget = QtWidgets.QPushButton("Match pose && retarget weights")
+        self.chk_legacy = QtWidgets.QCheckBox("Legacy: re-pose the model onto the hero instead")
+        self.chk_legacy.setToolTip("Old behaviour: rotates the model's limbs into the hero's pose and bakes it into the mesh.")
+        l.addWidget(self.chk_legacy)
+        self.btn_retarget = QtWidgets.QPushButton("Fit skeleton && bind")
+        self.btn_retarget.setToolTip("Copies the hero skeleton, fits it onto your model (uniform scale to hero "
+                                     "proportions first), binds with your weights. Fine-tune in the Rig && Weights tab.")
         self.btn_retarget.clicked.connect(self.on_swap)
         l.addWidget(self.btn_retarget)
         self.lbl_swap = QtWidgets.QLabel("Not retargeted yet.")
@@ -452,15 +457,16 @@ class WizardPanel(QtWidgets.QWidget):
                 raise RuntimeError("Import a custom model or use selected meshes first (step 2).")
             res = workflow().swap(cg, hero, self.cmb_map.currentText() or "valvebiped_to_deadlock",
                                   mod_name=self.ed_mod.text().strip() or None, log=self.log,
-                                  progress=self.set_progress)
+                                  progress=self.set_progress,
+                                  mode="legacy" if self.chk_legacy.isChecked() else "fit_skeleton")
             self.state["swap_group"] = res["group"]
-            self.lbl_swap.setText("Swap group: %s (%d meshes, %d joints rotated)" % (
+            self.lbl_swap.setText("Swap group: %s (%d meshes, %d joints fitted/rotated)" % (
                 res["group"].split("|")[-1], len(res["meshes"]), len(res["rotated"])))
             if res["fallbacks"]:
                 self.log("%d source joints are not in the bone map (their weights went to the parent)" %
                          len(res["fallbacks"]))
             cmds.select(res["meshes"], replace=True)
-        self.run("match pose and retarget", go)
+        self.run("fit skeleton and bind", go)
 
     # ---- step 4
     def _need_swap(self):

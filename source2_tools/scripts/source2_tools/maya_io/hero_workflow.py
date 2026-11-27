@@ -24,17 +24,18 @@ from .. import scene as S
 from ..formats import dmx_model
 from ..pipeline import materials as mat_mod
 from ..pipeline.materials import sanitize_name
-from . import exporter, importer, materials_export, skin_tools, validate
+from . import exporter, importer, materials_export, skeleton_fit, skin_tools, validate
 
 __all__ = ["WorkflowError", "BuildResult", "import_hero", "hero_info", "hero_root_joint", "hero_skeleton",
            "list_hero_meshes", "default_replace_meshes", "fit_custom_to_hero", "import_custom_model",
-           "adopt_meshes", "swap", "find_group", "list_available_heroes", "validate_swap", "build_mod", "load_custom_scene"]
+           "adopt_meshes", "swap", "swap_legacy", "SWAP_MODES", "find_group", "list_available_heroes", "validate_swap", "build_mod", "load_custom_scene"]
 
 fit_custom_to_hero = fitting.fit_custom_to_hero
 
 WEAPON_WORDS = ("weapon",)
 ATTR_CODE, ATTR_WS, ATTR_VMDL, ATTR_DIR = "s2_hero_codename", "s2_workspace", "s2_vmdl", "s2_hero_dir"
 ATTR_MESH = "s2_hero_mesh"
+SWAP_MODES = ("fit_skeleton", "legacy")     # "legacy" = re-pose the model onto the hero (old behaviour)
 _LOADERS = {".dmx": ("dmx_model", "load_scene"), ".smd": ("smd", "read_smd"), ".mdl": ("mdl", "load_scene")}
 
 
@@ -411,8 +412,118 @@ def _main_hero_mesh(hero_group):
 
 
 def swap(custom_group, hero_group, bone_map="valvebiped_to_deadlock", meshes=None, mod_name=None, log=None,
-         progress=None, hide_sources=True):
-    """Retarget the custom model onto the hero skeleton and group the result as ``<codename>_swap``.
+         progress=None, hide_sources=True, mode="fit_skeleton", scale_model=True, bind_method="retarget"):
+    """Model swap.  ``mode="fit_skeleton"`` (default): the custom mesh stays EXACTLY as
+    authored, the HERO skeleton is copied to ``<codename>_fit`` and fitted onto the model (same bone names,
+    hierarchy and order), the meshes are bound to it (``bind_method``: retarget / hero_transfer / auto) and
+    grouped as ``<codename>_swap``.  ``scale_model`` uniformly scales the model to the hero's proportions first
+    (recommended: in game the joints land at hero proportions).  ``mode="legacy"`` re-poses the model onto the
+    hero skeleton (:func:`swap_legacy`).
+    Returns dict(group, meshes, rotated (fitted joint names), fallbacks, materials, fit_root, fit_group, scale).
+    """
+    if mode not in SWAP_MODES:
+        raise WorkflowError("unknown swap mode %r (use %s)" % (mode, ", ".join(SWAP_MODES)))
+    if mode == "legacy":
+        return swap_legacy(custom_group, hero_group, bone_map, meshes, mod_name, log, progress, hide_sources)
+    return _swap_fit(custom_group, hero_group, bone_map, meshes, mod_name, log, progress, hide_sources,
+                     scale_model, bind_method)
+
+
+def _finish_swap(result_meshes, info, custom_group, hero_group, mod_name, hide_sources, log):
+    code = info["codename"]
+    grp = _long(cmds.group(result_meshes, name="%s_swap" % code))
+    for a, v in ((ATTR_CODE, code), (ATTR_WS, info["workspace"]), (ATTR_VMDL, info["vmdl"]),
+                 (ATTR_DIR, info["hero_dir"])):
+        _set_str(grp, a, v)
+    out_meshes = _mesh_transforms_under(grp)
+    src_file = _get_str(custom_group, "s2_source")
+    default_mod = os.path.splitext(os.path.basename(src_file))[0] if src_file else \
+        custom_group.split("|")[-1].replace("_custom", "")
+    slug = sanitize_name(mod_name or default_mod)
+    _set_str(grp, "s2_mod_name", slug)
+    shaders = materials_export.shaders_of_meshes(out_meshes)
+    paths = materials_export.assign_material_paths(list(shaders), _material_dir(info, slug))
+    _say(log, "tagged %d material(s): %s" % (len(paths), ", ".join(sorted(os.path.basename(p) for p in paths.values()))))
+    if hide_sources:
+        cmds.hide(custom_group)
+        for m in _mesh_transforms_under(_long(hero_group)):
+            cmds.hide(m)
+    return grp, out_meshes, {materials_export.shader_material_name(s): p for s, p in paths.items()}
+
+
+def _swap_fit(custom_group, hero_group, bone_map, meshes, mod_name, log, progress, hide_sources, scale_model,
+              bind_method):
+    info = _require_info(hero_group)
+    bm = skin_tools.load_bone_map(bone_map) if isinstance(bone_map, str) else dict(bone_map or {})
+    custom_group = _long(custom_group)
+    hero_group = _long(hero_group)
+    cmeshes = [_long(m) for m in meshes] if meshes else _mesh_transforms_under(custom_group)
+    if not cmeshes:
+        raise WorkflowError("%s contains no meshes." % custom_group)
+    hero_joints = set(skin_tools.hierarchy(hero_root_joint(hero_group)))
+    skinned, bare, on_hero = [], [], []
+    for m in cmeshes:
+        sc = exporter.find_skin_cluster(m)
+        if not sc:
+            bare.append(m)
+            continue
+        infl = set(cmds.ls(cmds.skinCluster(sc, query=True, influence=True) or [], long=True))
+        (on_hero if infl and infl <= hero_joints else skinned).append(m)
+    src_root = _src_root_of(skinned) if skinned else None
+
+    factor = 1.0
+    if scale_model and src_root:
+        _step(progress, 0.1, "Scaling the model to the hero's proportions")
+        factor = skeleton_fit.scale_model_to_hero(custom_group, hero_group, bm)
+        _say(log, "scale model to hero: x%.4f" % factor)
+        # scaling rebuilt the skins in place: the transforms are unchanged, so the lists stay valid
+        src_root = _src_root_of(skinned)
+
+    _step(progress, 0.25, "Creating the fit skeleton")
+    fit = skeleton_fit.create_fit_skeleton(hero_group)
+    fitted = []
+    if src_root:
+        _step(progress, 0.35, "Fitting the hero skeleton onto the model")
+        res = skeleton_fit.auto_fit(fit["root"], src_root, bm)
+        fitted = sorted(res["mapping"])
+        _say(log, "fit skeleton: %d mapped joints placed on the model, %d placed relative to them" % (
+            res["mapped"], res["unmapped"]))
+    else:
+        _say(log, "the model has no skeleton: the fit skeleton stays at the hero's proportions "
+                  "(fit it by hand: Rig & Weights tab)")
+
+    result, fallbacks = [], []
+    if skinned:
+        _step(progress, 0.55, "Binding to the fit skeleton (artist weights through the bone map)")
+        r = skeleton_fit.bind_to_fit(skinned, fit["root"], "retarget", bm, hero_group)
+        result += r["meshes"]
+        fallbacks = r["fallbacks"]
+    if on_hero:
+        ident = {}
+        for m in on_hero:
+            sc = exporter.find_skin_cluster(m)
+            for j in cmds.ls(cmds.skinCluster(sc, query=True, influence=True) or [], long=True):
+                ident[importer.get_s2_name(j)] = importer.get_s2_name(j)
+        r = skeleton_fit.bind_to_fit(on_hero, fit["root"], "retarget", ident, hero_group)
+        result += r["meshes"]
+    if bare:
+        method = bind_method if bind_method in ("hero_transfer", "auto") else "hero_transfer"
+        _step(progress, 0.75, "Binding unskinned meshes (%s)" % method)
+        r = skeleton_fit.bind_to_fit(bare, fit["root"], method, bm, hero_group)
+        result += r["meshes"]
+        _say(log, "%d unskinned mesh(es) bound by %s" % (len(bare), method))
+    if not result:
+        raise WorkflowError("Nothing was bound.")
+    grp, out_meshes, mats = _finish_swap(result, info, custom_group, hero_group, mod_name, hide_sources, log)
+    _step(progress, 1.0, "Swap done")
+    return {"group": grp, "meshes": out_meshes, "rotated": fitted, "fallbacks": fallbacks, "materials": mats,
+            "fit_root": fit["root"], "fit_group": fit["group"], "scale": factor, "mode": "fit_skeleton"}
+
+
+def swap_legacy(custom_group, hero_group, bone_map="valvebiped_to_deadlock", meshes=None, mod_name=None, log=None,
+                progress=None, hide_sources=True):
+    """LEGACY: retarget the custom model onto the hero skeleton and group the result as ``<codename>_swap``.
+    The model's limbs are ROTATED into the hero's pose and that is baked into the mesh (changes its shape).
 
     * meshes skinned to a custom skeleton -> pose match + bake + bone-map weight retarget (originals untouched)
     * unskinned meshes -> bound to the hero skeleton, weights copied from the closest hero body surface
@@ -500,8 +611,24 @@ def validate_swap(swap_group, max_influences=4):
     names = None
     if cmds.objExists(hero):
         names = [importer.get_s2_name(j) for j in _joints_under(_long(hero))]
-    return validate.validate_meshes(_mesh_transforms_under(_long(swap_group)), names, max_influences,
-                                    selection=False)
+    meshes = _mesh_transforms_under(_long(swap_group))
+    issues = validate.validate_meshes(meshes, names, max_influences, selection=False)
+    # a fitted skeleton must stay the hero's skeleton (names, hierarchy, order)
+    if names is not None:
+        hero_joints = set(_joints_under(_long(hero)))
+        seen = set()
+        for m in meshes:
+            sc = exporter.find_skin_cluster(m)
+            infl = cmds.ls(cmds.skinCluster(sc, query=True, influence=True) or [], long=True) if sc else []
+            if not infl:
+                continue
+            root = exporter.skeleton_joints(infl[:1])[0]
+            if root in seen or root in hero_joints:
+                continue
+            seen.add(root)
+            for e in skeleton_fit.validate_fit_skeleton(root, _long(hero)):
+                issues.append((validate.ERROR, e, [root]))
+    return issues
 
 
 # --------------------------------------------------------------------------- build

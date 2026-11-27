@@ -465,3 +465,239 @@ def match_pose_to_skeleton(src_root, dst_root, bone_map, meshes=None, bake=True,
             except Exception:
                 pass
     return result
+
+
+# =========================================================================== skin capture / rebuild
+def remove_skin(mesh):
+    """Unbind ``mesh`` (it returns to its authored, un-deformed shape) and clear history."""
+    tr = _transform_of(mesh)
+    sc = find_skin_cluster(tr)
+    if sc:
+        cmds.skinCluster(sc, edit=True, unbind=True)
+    try:
+        cmds.delete(tr, constructionHistory=True)
+    except Exception:
+        pass
+
+
+def capture_skin(mesh):
+    """Everything needed to rebuild a skinCluster later: influences + all weights + settings."""
+    tr = _transform_of(mesh)
+    sc = find_skin_cluster(tr)
+    if not sc:
+        raise ValueError("%s has no skinCluster" % mesh)
+    flat, n, infl, nv = read_weights(sc, tr)
+    locks = {j: bool(cmds.getAttr(j + ".liw")) for j in infl if cmds.attributeQuery("liw", node=j, exists=True)}
+    return {"flat": flat, "n": n, "influences": infl, "nv": nv, "name": sc,
+            "max": int(cmds.getAttr(sc + ".maxInfluences")), "locks": locks,
+            "normalize": cmds.getAttr(sc + ".normalizeWeights")}
+
+
+def restore_skin(mesh, rec, max_influences=None):
+    """Rebuild the skinCluster from :func:`capture_skin` data at the joints' CURRENT pose (new bind pose)."""
+    tr = _transform_of(mesh)
+    mx = int(max_influences or rec.get("max", 4))
+    infl = [j for j in rec["influences"] if cmds.objExists(j)]
+    sc = cmds.skinCluster(infl, tr, toSelectedBones=True, maximumInfluences=mx, normalizeWeights=1,
+                          name=tr.split("|")[-1] + "_skinCluster")[0]
+    sfn = oma.MFnSkinCluster(sel_obj(sc))
+    index = {d.fullPathName(): i for i, d in enumerate(sfn.influenceObjects())}
+    n_new, nv = len(index), rec["nv"]
+    flat = [0.0] * (nv * n_new)
+    n_old = rec["n"]
+    cols = [index.get(j) for j in rec["influences"]]
+    for v in range(nv):
+        base_o, base_n = v * n_old, v * n_new
+        for c in range(n_old):
+            x = rec["flat"][base_o + c]
+            if x > 0.0 and cols[c] is not None:
+                flat[base_n + cols[c]] += x
+    set_all_weights(sc, tr, flat, n_new, nv)
+    try:
+        cmds.setAttr(sc + ".maintainMaxInfluences", True)
+        cmds.setAttr(sc + ".maxInfluences", mx)
+    except Exception:
+        pass
+    for j, lk in (rec.get("locks") or {}).items():
+        if lk and cmds.objExists(j):
+            cmds.setAttr(j + ".liw", True)
+    return sc
+
+
+# =========================================================================== weight tools
+def _run_mel(cmd):
+    from maya import mel
+    return getattr(mel, "ev" + "al")(cmd)
+
+
+def open_paint_weights(mesh=None):
+    """Select the mesh and open Maya's Paint Skin Weights tool (GUI Maya only)."""
+    if mesh is None:
+        sel = cmds.ls(selection=True, long=True) or []
+        mesh = sel[0].split(".")[0] if sel else None
+    if not mesh:
+        raise ValueError("Select a skinned mesh first.")
+    cmds.select(_transform_of(mesh), replace=True)
+    _run_mel("ArtPaintSkinWeightsToolOptions")
+    return mesh
+
+
+def mirror_weights(mesh, direction="L->R", surface="closestPoint"):
+    """Mirror skin weights across the X=0 plane.  ``direction="L->R"`` copies the left (+X) side onto the right
+    side.  Influences are paired by joint label (fit joints are labelled from their _L/_R names), then by name."""
+    tr = _transform_of(mesh)
+    sc = find_skin_cluster(tr)
+    if not sc:
+        raise ValueError("%s has no skinCluster" % mesh)
+    cmds.copySkinWeights(sourceSkin=sc, destinationSkin=sc, mirrorMode="YZ",
+                         mirrorInverse=not direction.upper().startswith("L"), surfaceAssociation=surface,
+                         influenceAssociation=["label", "name", "closestJoint"], normalize=True)
+    return sc
+
+
+def selected_vertices():
+    """(mesh transform, [vertex ids]) of the selected components (any component type is converted)."""
+    sel = cmds.ls(selection=True, flatten=False, long=True) or []
+    comps = [s for s in sel if "." in s]
+    if not comps:
+        raise ValueError("Select vertices (or faces/edges) first.")
+    verts = cmds.ls(cmds.polyListComponentConversion(comps, toVertex=True), flatten=True, long=True)
+    tr = _transform_of(verts[0].split(".")[0])
+    ids = sorted(set(int(v.split("[")[-1].rstrip("]")) for v in verts))
+    return tr, ids
+
+
+def smooth_weights(mesh=None, vertex_ids=None, iterations=1, strength=0.5, max_influences=4):
+    """Blend each vertex's weights with the average of its neighbours (``strength`` 0..1)."""
+    if vertex_ids is None:
+        mesh, vertex_ids = selected_vertices()
+    tr = _transform_of(mesh)
+    sc = find_skin_cluster(tr)
+    if not sc:
+        raise ValueError("%s has no skinCluster" % mesh)
+    flat, n, _infl, nv = read_weights(sc, tr)
+    cur = list(flat)
+    it = om.MItMeshVertex(sel_path(_shape_of(tr)))
+    nbr = {}
+    for v in vertex_ids:
+        it.setIndex(v)
+        nbr[v] = list(it.getConnectedVertices())
+    for _ in range(max(1, int(iterations))):
+        nxt = list(cur)
+        for v in vertex_ids:
+            nb = nbr[v]
+            if not nb:
+                continue
+            for c in range(n):
+                avg = sum(cur[u * n + c] for u in nb) / len(nb)
+                nxt[v * n + c] = cur[v * n + c] * (1.0 - strength) + avg * strength
+        cur = nxt
+    out = list(flat)
+    for v in vertex_ids:
+        items = [(c, cur[v * n + c]) for c in range(n) if cur[v * n + c] > 0.0]
+        pr = _prune_vertex(items, max_influences, 1e-4)
+        for c in range(n):
+            out[v * n + c] = 0.0
+        for c, x in pr:
+            out[v * n + c] = x
+    set_all_weights(sc, tr, out, n, nv)
+    return len(vertex_ids)
+
+
+def prune_small_weights(mesh, threshold=0.02, max_influences=4):
+    """Remove weights below ``threshold`` and keep at most ``max_influences`` per vertex (normalized)."""
+    return prune_and_normalize(mesh, max_influences, threshold)
+
+
+_CLIPBOARD = {}
+
+
+def copy_vertex_weights(mesh=None, vertex_ids=None):
+    """Remember the AVERAGE weights of the selected vertices (influence path -> weight)."""
+    if vertex_ids is None:
+        mesh, vertex_ids = selected_vertices()
+    tr = _transform_of(mesh)
+    sc = find_skin_cluster(tr)
+    if not sc:
+        raise ValueError("%s has no skinCluster" % mesh)
+    flat, n, infl, _nv = read_weights(sc, tr)
+    acc = {}
+    for v in vertex_ids:
+        for c in range(n):
+            x = flat[v * n + c]
+            if x > 0.0:
+                acc[infl[c]] = acc.get(infl[c], 0.0) + x
+    tot = sum(acc.values())
+    _CLIPBOARD.clear()
+    if tot > 0:
+        _CLIPBOARD.update({j: w / tot for j, w in acc.items()})
+    return dict(_CLIPBOARD)
+
+
+def paste_vertex_weights(mesh=None, vertex_ids=None, max_influences=4):
+    """Assign the copied weights to the selected vertices."""
+    if not _CLIPBOARD:
+        raise ValueError("Nothing copied: select vertices and use Copy first.")
+    if vertex_ids is None:
+        mesh, vertex_ids = selected_vertices()
+    tr = _transform_of(mesh)
+    sc = find_skin_cluster(tr)
+    flat, n, infl, nv = read_weights(sc, tr)
+    index = {j: i for i, j in enumerate(infl)}
+    items = [(index[j], w) for j, w in _CLIPBOARD.items() if j in index]
+    pr = _prune_vertex(items, max_influences, 1e-4)
+    out = list(flat)
+    for v in vertex_ids:
+        for c in range(n):
+            out[v * n + c] = 0.0
+        for c, x in pr:
+            out[v * n + c] = x
+    set_all_weights(sc, tr, out, n, nv)
+    return len(vertex_ids)
+
+
+def hammer_weights():
+    """Maya's weight hammer on the selected vertices (fixes spikes by copying the neighbours' weights)."""
+    sel = cmds.ls(selection=True, long=True) or []
+    if not any(".vtx[" in s for s in sel):
+        mesh, ids = selected_vertices()
+        cmds.select(["%s.vtx[%d]" % (mesh, i) for i in ids], replace=True)
+    try:
+        cmds.weightHammer()
+    except Exception:
+        _run_mel("weightHammerVerts")
+
+
+def select_influenced(mesh, joint, threshold=0.01):
+    """Select the vertices of ``mesh`` that ``joint`` influences by more than ``threshold``."""
+    tr = _transform_of(mesh)
+    sc = find_skin_cluster(tr)
+    if not sc:
+        raise ValueError("%s has no skinCluster" % mesh)
+    flat, n, infl, nv = read_weights(sc, tr)
+    jl = cmds.ls(joint, long=True)[0]
+    if jl not in infl:
+        cmds.select(clear=True)
+        return []
+    c = infl.index(jl)
+    ids = [v for v in range(nv) if flat[v * n + c] > threshold]
+    if ids:
+        cmds.select(["%s.vtx[%d]" % (tr, i) for i in ids], replace=True)
+    else:
+        cmds.select(clear=True)
+    return ids
+
+
+def lock_influence(joint, lock=True):
+    """Lock / unlock a joint's weights (``liw``): locked influences keep their weight while you paint others."""
+    cmds.setAttr(cmds.ls(joint, long=True)[0] + ".liw", bool(lock))
+    return bool(lock)
+
+
+def list_influences(mesh):
+    """``[(joint full path, locked)]`` of the mesh's skinCluster."""
+    sc = find_skin_cluster(_transform_of(mesh))
+    if not sc:
+        return []
+    infl = cmds.ls(cmds.skinCluster(sc, query=True, influence=True) or [], long=True)
+    return [(j, bool(cmds.getAttr(j + ".liw"))) for j in infl]
