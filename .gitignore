@@ -1,0 +1,11 @@
+assets/
+tools/Source2Viewer-CLI/
+tools/Crowbar/
+build/
+__pycache__/
+*.pyc
+
+*.mdmp
+exceptions.txt
+research/ingame/*.log
+research/ingame/_vpk/

@@ -1,0 +1,5 @@
+// Option box for the "Source SMD" translator
+global proc int Source2SmdTranslatorOpts(string $parent, string $action, string $settings, string $callback)
+{
+    return source2_translatorOpts($parent, $action, $settings, $callback, 1, 1);
+}

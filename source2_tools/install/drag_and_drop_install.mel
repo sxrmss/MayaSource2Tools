@@ -1,0 +1,22 @@
+// Source2 Tools - drag this file onto a Maya viewport to install.
+// Writes source2_tools.mod into <Documents>/maya/modules, loads the plug-in and enables auto-load.
+
+global proc source2_tools_dropInstall()
+{
+    string $where = `whatIs "source2_tools_dropInstall"`;
+    string $prefix = "Mel procedure found in: ";
+    if (!`gmatch $where ($prefix + "*")`) {
+        warning "Source2 Tools: cannot resolve the location of drag_and_drop_install.mel";
+        return;
+    }
+    string $melFile = `substring $where (size($prefix) + 1) (size($where))`;
+    string $dir = `dirname $melFile`;
+    string $py = `substituteAllString ($dir + "/install.py") "\\" "/"`;
+    $py = `substituteAllString $py "'" "\\'"`;
+    string $cmd = "import runpy; runpy.run_path('" + $py + "')['install_in_maya']()";
+    if (catch(`python($cmd)`)) {
+        warning "Source2 Tools: installation failed, see the Script Editor for details.";
+    }
+}
+
+source2_tools_dropInstall();

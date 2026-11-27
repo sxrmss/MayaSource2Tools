@@ -1,0 +1,54 @@
+// Shared option-box builder for the Source2 Tools file translators.
+// Option string format: "key=value;key=value" (Maya prepends registered defaults, the last value wins).
+
+global proc int source2_optGet(string $settings, string $key, int $default)
+{
+    string $pairs[];
+    tokenize $settings ";" $pairs;
+    int $val = $default;
+    for ($p in $pairs) {
+        string $kv[];
+        tokenize $p "=" $kv;
+        if (size($kv) == 2 && $kv[0] == $key) { $val = (int)$kv[1]; }
+    }
+    return $val;
+}
+
+global proc int source2_translatorOpts(string $parent, string $action, string $settings,
+                                       string $callback, int $canImport, int $canExport)
+{
+    int $result = 0;
+    if ($action == "post") {
+        setParent $parent;
+        columnLayout -adjustableColumn true s2_optCol;
+        if ($canImport) {
+            text -label "Import" -font boldLabelFont -align left;
+            checkBox -label "Import skeleton (joints)" -value (source2_optGet($settings, "skeleton", 1)) s2_optSkeleton;
+            checkBox -label "Skin meshes (bind to bind pose)" -value (source2_optGet($settings, "skin", 1)) s2_optSkin;
+            checkBox -label "Merge onto existing skeleton (match by name)" -value (source2_optGet($settings, "merge", 0)) s2_optMerge;
+            checkBox -label "Keep imported (locked) normals" -value (source2_optGet($settings, "lock_normals", 1)) s2_optLock;
+            checkBox -label "Create texture nodes" -value (source2_optGet($settings, "textures", 1)) s2_optTex;
+        }
+        if ($canExport) {
+            separator -style "none" -height 8;
+            text -label "Export" -font boldLabelFont -align left;
+            checkBox -label "Selection only" -value (source2_optGet($settings, "selection", 0)) s2_optSelection;
+        }
+        $result = 1;
+    } else if ($action == "query") {
+        string $opts = "";
+        if ($canImport) {
+            $opts += "skeleton=" + `checkBox -q -value s2_optSkeleton` + ";";
+            $opts += "skin=" + `checkBox -q -value s2_optSkin` + ";";
+            $opts += "merge=" + `checkBox -q -value s2_optMerge` + ";";
+            $opts += "lock_normals=" + `checkBox -q -value s2_optLock` + ";";
+            $opts += "textures=" + `checkBox -q -value s2_optTex` + ";";
+        }
+        if ($canExport) {
+            $opts += "selection=" + `checkBox -q -value s2_optSelection` + ";";
+        }
+        eval($callback + " \"" + $opts + "\"");
+        $result = 1;
+    }
+    return $result;
+}
