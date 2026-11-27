@@ -12,8 +12,11 @@ usdPreviewSurface), not only imported Source models.  For every shader we look f
 * emission: a file on ``incandescence`` / ``emissionColor`` => self illumination mask;
 * constants: ``metalness`` / ``specularRoughness`` of standardSurface, constant colour when no image.
 
-Per-shader overrides (string/int attributes on the shader): ``s2_alpha_test`` (0/1),
-``s2_double_sided`` (0/1), ``s2_material_path``/``s2_material_name``.
+Per-shader overrides (attributes on the shader, edited in the "Textures & UVs" tab, see
+``pipeline.texcheck.S2_SETTINGS``): ``s2_alpha_test`` (absent = automatic, 0/1 = forced),
+``s2_double_sided``, ``s2_roughness``, ``s2_metalness``, ``s2_outline_tint`` (color),
+``s2_outline_strength``, ``s2_rim_light``, ``s2_self_illum`` (emissive mask path),
+``s2_material_path``/``s2_material_name``.
 """
 from __future__ import annotations
 
@@ -25,9 +28,10 @@ from maya import cmds
 
 from ..pipeline import materials as mat_mod
 from ..pipeline.materials import HeroMaterial, sanitize_name
+from ..pipeline.texcheck import S2_SETTINGS
 
 __all__ = ["material_from_shader", "assign_material_paths", "shaders_of_meshes", "shader_material_name", "export_materials",
-           "image_alpha_info"]
+           "image_alpha_info", "get_s2_settings", "set_s2_setting", "clear_s2_settings", "file_path"]
 
 COLOR_ATTRS = ("baseColor", "color", "diffuseColor", "base_color")
 NORMAL_ATTRS = ("normalCamera", "normal")
@@ -58,6 +62,8 @@ def _find_file(node, depth=0, seen=None):
         return None
     seen.add(node)
     t = cmds.nodeType(node)
+    if t == "file" and _has_attr(node, "s2_checker_temp"):
+        return None                       # viewport checker preview, never exported
     if t == "file" or t == "aiImage":
         return node
     if t in _PASS_THROUGH:
@@ -81,6 +87,8 @@ def file_path(fnode):
     """Absolute, existing image path of a file node (or '')."""
     if cmds.nodeType(fnode) == "aiImage":
         p = cmds.getAttr(fnode + ".filename") or ""
+    elif _has_attr(fnode, "s2_checker_backup"):
+        p = cmds.getAttr(fnode + ".s2_checker_backup") or ""      # checker preview active: use the real texture
     else:
         p = cmds.getAttr(fnode + ".fileTextureName") or ""
         try:
@@ -220,6 +228,78 @@ def _flag_attr(shader, attr):
     return None
 
 
+def _float_attr(shader, attr):
+    if _has_attr(shader, attr):
+        try:
+            return float(cmds.getAttr("%s.%s" % (shader, attr)))
+        except Exception:
+            pass
+    return None
+
+
+def _color_attr(shader, attr):
+    if _has_attr(shader, attr):
+        try:
+            v = cmds.getAttr("%s.%s" % (shader, attr))
+            if isinstance(v, list) and v and isinstance(v[0], tuple):
+                return tuple(float(c) for c in v[0][:3])
+        except Exception:
+            pass
+    return None
+
+
+def get_s2_settings(shader):
+    """``{attr: value-or-None}`` for every ``s2_*`` setting (``None`` = not set on this shader = automatic/default)."""
+    out = {}
+    for attr, (kind, _d, _lo, _hi) in S2_SETTINGS.items():
+        if kind == "bool":
+            out[attr] = _flag_attr(shader, attr)
+        elif kind == "float":
+            out[attr] = _float_attr(shader, attr)
+        elif kind == "color":
+            out[attr] = _color_attr(shader, attr)
+        else:
+            v = cmds.getAttr("%s.%s" % (shader, attr)) if _has_attr(shader, attr) else None
+            out[attr] = v or None
+    return out
+
+
+def set_s2_setting(shader, attr, value):
+    """Write one setting (``value=None`` removes the attribute again = automatic/default)."""
+    if attr not in S2_SETTINGS:
+        raise KeyError(attr)
+    kind, _d, lo, hi = S2_SETTINGS[attr]
+    plug = "%s.%s" % (shader, attr)
+    if value is None or (kind == "path" and not value):
+        if _has_attr(shader, attr):
+            cmds.deleteAttr(plug)
+        return
+    if kind == "bool":
+        if not _has_attr(shader, attr):
+            cmds.addAttr(shader, longName=attr, attributeType="bool")
+        cmds.setAttr(plug, bool(value))
+    elif kind == "float":
+        if not _has_attr(shader, attr):
+            cmds.addAttr(shader, longName=attr, attributeType="double", minValue=lo, maxValue=hi,
+                         defaultValue=_d)
+        cmds.setAttr(plug, min(max(float(value), lo), hi))
+    elif kind == "color":
+        if not _has_attr(shader, attr):
+            cmds.addAttr(shader, longName=attr, usedAsColor=True, attributeType="float3")
+            for ch in "RGB":
+                cmds.addAttr(shader, longName=attr + ch, attributeType="float", parent=attr)
+        cmds.setAttr(plug, float(value[0]), float(value[1]), float(value[2]), type="float3")
+    else:
+        _set_str(shader, attr, str(value).replace("\\", "/"))
+
+
+def clear_s2_settings(shader):
+    """Remove every ``s2_*`` override (alpha test, double sided, roughness, ... back to automatic)."""
+    for attr in S2_SETTINGS:
+        set_s2_setting(shader, attr, None)
+
+
+
 def material_from_shader(shader, name=None, image_dir=None):
     """Build a :class:`HeroMaterial` from a Maya shader.  Returns ``(material, warnings)``."""
     warnings = []
@@ -245,8 +325,15 @@ def material_from_shader(shader, name=None, image_dir=None):
     if nf and npth:
         mat.normal = _prepare_image(npth, image_dir)
 
+    s2 = get_s2_settings(shader)
     ef, _ea = _file_of_attr(shader, EMIT_ATTRS)
-    if ef and file_path(ef):
+    if s2["s2_self_illum"]:
+        sp = s2["s2_self_illum"]
+        if os.path.isfile(sp):
+            mat.self_illum = _prepare_image(os.path.normpath(sp), image_dir)
+        else:
+            warnings.append("%s: self-illum mask is missing on disk (%s)" % (shader, sp))
+    elif ef and file_path(ef):
         mat.self_illum = _prepare_image(file_path(ef), image_dir)
 
     # transparency: connection to opacity / transparency
@@ -255,13 +342,14 @@ def material_from_shader(shader, name=None, image_dir=None):
         if _has_attr(shader, a) and _upstream("%s.%s" % (shader, a)):
             connected = True
             break
-    override = _flag_attr(shader, "s2_alpha_test")
+    override = s2["s2_alpha_test"]
     mat.alpha_test = override if override is not None else (connected or (bool(mat.color) and cutout))
     if mat.alpha_test and not mat.color:
         mat.alpha_test = False
         warnings.append("%s: transparency without a colour texture ignored" % shader)
-    ds = _flag_attr(shader, "s2_double_sided")
-    mat.double_sided = bool(ds)
+    elif override and mat.color and not color_has_alpha:
+        warnings.append("%s: alpha test is forced on but the colour texture has no transparent pixels" % shader)
+    mat.double_sided = bool(s2["s2_double_sided"])
 
     mat.metalness = min(max(_const_float(shader, "metalness", 0.0), 0.0), 1.0)
     rough = _const_float(shader, "specularRoughness", None)
@@ -269,6 +357,17 @@ def material_from_shader(shader, name=None, image_dir=None):
         rough = _const_float(shader, "roughness", None)
     if rough is not None:
         mat.roughness = min(max(rough, 0.0), 1.0)
+    # explicit Deadlock settings win over whatever the Maya shader type happens to offer
+    if s2["s2_roughness"] is not None:
+        mat.roughness = s2["s2_roughness"]
+    if s2["s2_metalness"] is not None:
+        mat.metalness = s2["s2_metalness"]
+    if s2["s2_outline_tint"] is not None:
+        mat.outline_tint = tuple(s2["s2_outline_tint"])
+    if s2["s2_outline_strength"] is not None:
+        mat.outline_mask = s2["s2_outline_strength"]
+    if s2["s2_rim_light"] is not None:
+        mat.rim_light = s2["s2_rim_light"]
     return mat, warnings
 
 
