@@ -82,7 +82,27 @@ class WizardPanel(QtWidgets.QWidget):
         lay.addWidget(self.log_view)
         self._build_setup()
         self._build_wizard()
+        self._build_extra_tabs()
         self.tabs.setCurrentIndex(0)
+
+    # Extra tabs live in their own modules: ui/tab_<name>.py exposing
+    #   TITLE = "..."  and  build_tab(panel) -> QWidget
+    # (``panel`` gives access to panel.run / panel.log / panel.set_progress / panel.state).
+    EXTRA_TABS = ("skeleton", "textures", "animation")
+
+    def _build_extra_tabs(self):
+        import importlib
+        for name in self.EXTRA_TABS:
+            try:
+                mod = importlib.import_module("source2_tools.ui.tab_" + name)
+            except ImportError as e:
+                if ("tab_" + name) not in str(e):
+                    self.log("tab %s failed to import: %s" % (name, e))
+                continue
+            try:
+                self.tabs.addTab(mod.build_tab(self), getattr(mod, "TITLE", name.title()))
+            except Exception as e:  # noqa: BLE001
+                self.log("tab %s failed: %s\n%s" % (name, e, traceback.format_exc()))
 
     # ---- shared helpers
     def log(self, text):
