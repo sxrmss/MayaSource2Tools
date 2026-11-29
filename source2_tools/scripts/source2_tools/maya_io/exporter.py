@@ -15,6 +15,8 @@ DEFAULT_OPTIONS = {
     "min_weight": 1e-4,
     "triangulate": True,
     "bind_tolerance": 1e-3,   # cm, joint-vs-bindPre tolerance for the "at bind pose" check
+    "current_pose": False,    # True: the pose in the scene IS the bind pose (deformed mesh + current joints);
+                              # used for downloaded FBX files whose stored bind pose is in another unit / space
     "name": "",
 }
 
@@ -130,6 +132,14 @@ def _bind_world_matrices(skin, joints, influences_idx, bind_tol):
     return bind, at_bind
 
 
+def _no_scale(m):
+    """``m`` with scale / shear removed (rotation + translation kept)."""
+    t = om.MTransformationMatrix(m)
+    t.setScale((1.0, 1.0, 1.0), om.MSpace.kTransform)
+    t.setShear((0.0, 0.0, 0.0), om.MSpace.kTransform)
+    return t.asMatrix()
+
+
 def collect_skeleton(joints, bind_world=None):
     """Build scene.Skeleton from joint paths (parent-first).  ``bind_world``: path -> MMatrix override
     for influences; other joints use their local matrix chained onto the parent's bind world.
@@ -138,6 +148,7 @@ def collect_skeleton(joints, bind_world=None):
     skel = S.Skeleton()
     index = {}
     worlds = {}
+    nworlds = {}
     used_names = set()
     for j in joints:
         dp = sel_path(j)
@@ -152,11 +163,14 @@ def collect_skeleton(joints, bind_world=None):
             else:
                 w = dp.inclusiveMatrix()
         worlds[j] = w
+        # scale-free world matrices, so a scaled parent group (e.g. x100 from a Blender FBX) lands in the joint
+        # positions instead of being dropped at the root
+        nw = _no_scale(w)
+        nworlds[j] = nw
         if parent_idx >= 0:
-            local = w * worlds[par].inverse()
+            local = nw * nworlds[par].inverse()
         else:
-            # root joint: express in the parent transform's space? keep world (group is identity normally)
-            local = w
+            local = nw
         pos, rot = convert.matrix_to_source(local)
         name = get_s2_name(j)
         base, k = name, 1
@@ -409,7 +423,7 @@ def _export_scene(meshes=None, options=None):
     at_bind = True
     tol = float(opts.get("bind_tolerance", 1e-3))
     for sh, sc in skins.items():
-        if not sc:
+        if not sc or opts.get("current_pose"):
             continue
         bw, ab = _bind_world_matrices(sc, all_infl, None, tol)
         at_bind = at_bind and ab

@@ -25,6 +25,7 @@ HERO = [
     ("leg_upper_R", 1, (0, -3, 36)), ("leg_lower_R", 25, (0, -3, 20)), ("ankle_R", 26, (0, -3, 4)),
     ("ball_R", 27, (4, -3, 1)), ("ball_end_R", 28, (8, -3, 1)),
     ("weapon_target_hand_L", 12, (0, 0, 0)),
+    ("weapon", 0, (0, 0, 0)),
 ]
 # custom skeleton (ValveBiped names), T-pose, ~10% bigger
 CUSTOM = [
@@ -444,3 +445,69 @@ class RigTests(unittest.TestCase):
         self.assertGreater(added, 0)
         infl = cmds.skinCluster(exporter.find_skin_cluster(m), query=True, influence=True)
         self.assertEqual(len(infl), len(HERO))
+
+    # ---- hero proportions / weapon
+    def _rigid_cube(self, name, at, joint):
+        c = cmds.polyCube(name=name, width=0.2, height=0.2, depth=0.2)[0]
+        cmds.move(at[0], at[1], at[2], c)
+        cmds.makeIdentity(c, apply=True, translate=True)
+        skin_tools.apply_vertex_weights(c, [[(joint, 1.0)]] * cmds.polyEvaluate(c, vertex=True), 1)
+        return cmds.ls(c, long=True)[0]
+
+    def test_match_hero_proportions_keeps_parts_joined(self):
+        m, _sc = self._bound()
+        fj = {importer.get_s2_name(x): x for x in sf.ordered_joints(self.fit["root"])}
+        # rigid "upper arm" pieces: one at the shoulder, one at the elbow end of the upper arm
+        start = self._rigid_cube("piece_start", wpos(fj["arm_upper_L"]), fj["arm_upper_L"])
+        end = self._rigid_cube("piece_end", wpos(fj["arm_lower_L"]), fj["arm_upper_L"])
+        hand = self._rigid_cube("piece_hand", wpos(fj["hand_L"]), fj["hand_L"])
+        before = (wpos(fj["arm_lower_L"]) - wpos(fj["arm_upper_L"])).length()
+        moved = sf.match_hero_proportions([m, start, end, hand], self.fit["root"])
+        self.assertGreater(moved, 0)
+        for j in fj.values():                                   # hero bone lengths
+            t, _jo, _r = sf._default_values(j)
+            self.assertTrue(close(cmds.getAttr(j + ".translate")[0], t, 1e-4), j)
+        after = (wpos(fj["arm_lower_L"]) - wpos(fj["arm_upper_L"])).length()
+        self.assertNotAlmostEqual(before, after, 2)
+        center = lambda n: om.MVector(*[sum(p[i] for p in points(n)) / len(points(n)) for i in range(3)])
+        # (the cubes' own corners get the stretch too, so their centres move by a hair)
+        self.assertTrue(close(center(start), wpos(fj["arm_upper_L"]), 0.02))   # piece start stays on its joint
+        self.assertTrue(close(center(end), wpos(fj["arm_lower_L"]), 0.02))     # ... and reaches the next joint
+        self.assertTrue(close(center(hand), wpos(fj["hand_L"]), 1e-3))         # end bone parts follow rigidly
+        for n in (m, start, end, hand):                                       # still skinned, at the bind pose
+            self.assertTrue(exporter.find_skin_cluster(n), n)
+        # rotating a joint now moves the parts together: the elbow end of the upper arm stays on the forearm joint
+        cmds.rotate(0, 0, 40, fj["arm_upper_L"], relative=True)
+        self.assertTrue(close(center(end), wpos(fj["arm_lower_L"]), 0.02))
+
+    def test_attach_as_weapon(self):
+        self._bound()
+        fj = {importer.get_s2_name(x): x for x in sf.ordered_joints(self.fit["root"])}
+        staff = cmds.polyCylinder(name="staff", radius=1, height=80)[0]
+        hp = wpos(fj["hand_R"])
+        cmds.move(hp.x - 10, hp.y + 5, hp.z, staff)            # held 5 cm below the middle of the staff
+        cmds.makeIdentity(staff, apply=True, translate=True)
+        wj = sf.attach_as_weapon([staff], self.fit["root"])
+        self.assertEqual(importer.get_s2_name(wj), "weapon")
+        sc = exporter.find_skin_cluster(staff)
+        self.assertEqual([importer.get_s2_name(j) for j in cmds.skinCluster(sc, query=True, influence=True)],
+                         ["weapon"])
+        pts = points(staff)
+        mid = [(min(p[i] for p in pts) + max(p[i] for p in pts)) / 2 for i in range(3)]
+        w = wpos(wj)
+        self.assertAlmostEqual(mid[0], w.x, 3)                 # the grip is on the weapon bone
+        self.assertAlmostEqual(mid[2], w.z, 3)
+        self.assertAlmostEqual(mid[1] - 5.0, w.y, 3)
+
+    def test_match_hero_proportions_keeps_children_on_their_parent_part(self):
+        # torso and sleeve only (the clavicle carries no weight): the sleeve must stay on the torso's edge even
+        # though the hero's shoulder sits elsewhere
+        self._bound()
+        fj = {importer.get_s2_name(x): x for x in sf.ordered_joints(self.fit["root"])}
+        shoulder = wpos(fj["arm_upper_L"])
+        torso_edge = self._rigid_cube("torso_edge", shoulder, fj["spine_2"])
+        sleeve = self._rigid_cube("sleeve", shoulder, fj["arm_upper_L"])
+        head = self._rigid_cube("head_piece", wpos(fj["head"]), fj["head"])     # the torso stretches up to the head
+        sf.match_hero_proportions([torso_edge, sleeve, head], self.fit["root"])
+        center = lambda n: om.MVector(*[sum(p[i] for p in points(n)) / len(points(n)) for i in range(3)])
+        self.assertTrue(close(center(torso_edge), center(sleeve), 0.02), (center(torso_edge), center(sleeve)))

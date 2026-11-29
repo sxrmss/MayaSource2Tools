@@ -518,7 +518,8 @@ class WizardPanel(QtWidgets.QWidget):
             return
         try:
             info = workflow().hero_info(g)
-            for name, fn, default in workflow().list_hero_meshes(info["codename"], info["workspace"]):
+            for name, fn, default in workflow().list_hero_meshes(info["codename"], info["workspace"],
+                                                                    workflow().find_group("hero")):
                 it = QtWidgets.QListWidgetItem("%s   (%s)" % (name, fn.rsplit("/", 1)[-1]))
                 it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
                 it.setCheckState(Qt.Checked if default else Qt.Unchecked)

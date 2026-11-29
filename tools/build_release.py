@@ -4,7 +4,7 @@
 
 Output: dist/Source2Tools_Maya_v<version>.zip containing
     Source2Tools_Maya_v<version>/
-        INSTALL_AND_TEST.md
+        README.md + images/       (the creator guide)
         source2_tools/            (the Maya module: plug-ins, scripts, icons, install, bin/Source2Viewer-CLI)
 """
 import argparse
@@ -58,7 +58,8 @@ def main():
         for f in os.listdir(S2V):
             if f.lower().endswith((".exe", ".dll", ".txt")):
                 shutil.copy2(os.path.join(S2V, f), os.path.join(bin_dir, f))
-    shutil.copy2(os.path.join(REPO, "docs", "INSTALL_AND_TEST.md"), os.path.join(stage, "INSTALL_AND_TEST.md"))
+    shutil.copy2(os.path.join(REPO, "README.md"), os.path.join(stage, "README.md"))
+    shutil.copytree(os.path.join(REPO, "images"), os.path.join(stage, "images"))
 
     os.makedirs(os.path.join(REPO, "dist"), exist_ok=True)
     out = os.path.join(REPO, "dist", name + ".zip")

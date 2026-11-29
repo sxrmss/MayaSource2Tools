@@ -123,3 +123,49 @@ def test_fit_without_bone_map_uses_equal_names():
     sc = scene_of(skeleton(HERO, rot_deg=0, scale=2.0))
     fit = fitting.fit_custom_to_hero(sc, skeleton(HERO))
     assert fit.scale == pytest.approx(0.5, rel=1e-6)
+
+
+def test_balloon_bones_are_not_toes():
+    # a hero holding a balloon: "balloon_*" bones must not count as toes when detecting which way it faces
+    t = dict(HERO)
+    t["balloon_a_0"] = ("arm_upper_L", (-20, 10, 60))
+    t["balloon_a_1"] = ("balloon_a_0", (-40, 10, 70))
+    t["balloon_b_0"] = ("arm_upper_L", (-20, 12, 62))
+    sk = skeleton(t)
+    ang, why = fitting.facing_angle(sk)
+    assert abs(ang) < 1e-6 and "pairs" in why
+
+
+def _shoe_scene(skel, forward=(4.0, 0.0)):
+    """Scene whose only vertices are shoes: a few points in front of each ankle, skinned to it."""
+    world = [w[0] for w in skel.world_transforms()]
+    pos, wts = [], []
+    for i, b in enumerate(skel.bones):
+        if "Foot" in b.name:
+            a = world[i]
+            for k in range(4):
+                pos.append((a[0] + forward[0] + k * 0.1, a[1] + forward[1], 0.2 * k))
+                wts.append([(i, 1.0)])
+    return S.Scene(skeleton=skel, meshes=[S.Mesh(name="shoes", positions=pos, weights=wts)])
+
+
+def test_mirrored_side_names_use_the_shoes():
+    # faces +X like the hero, but its "L" bones are on its right side (names mirrored, e.g. some Blender exports)
+    swapped = {k: (k.replace("L_", "#").replace("R_", "L_").replace("#", "R_")) for k in MAP}
+    inv = {v: swapped[k] for k, v in MAP.items()}            # the bone on the hero's left is named "R_..."
+    sk = skeleton(HERO, rename=inv)
+    bm = dict(MAP)                                          # a map guessed from the names follows the wrong sides
+    sc = _shoe_scene(sk)
+    fit = fitting.fit_custom_to_hero(sc, skeleton(HERO), bm, apply=False)
+    assert fit.mirrored
+    assert abs(fit.rotate_z) < 1e-6                         # not spun around by the mirrored names
+    fixed = fitting.swap_sides(bm)
+    assert fixed["Bip.L_Thigh"] == "leg_upper_R" and fixed["Bip.Pelvis"] == "pelvis"
+
+
+def test_correct_side_names_are_not_flagged():
+    inv = {v: k for k, v in MAP.items()}
+    sk = skeleton(HERO, rename=inv, rot_deg=-90.0)
+    fit = fitting.fit_custom_to_hero(_shoe_scene(sk, forward=(0.0, -4.0)), skeleton(HERO), MAP, apply=False)
+    assert not fit.mirrored
+    assert abs(fit.rotate_z - 90.0) < 1e-6

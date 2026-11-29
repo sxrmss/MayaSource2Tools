@@ -5,7 +5,7 @@
     ... manual touch-ups: snap_joint_to_selection / mirror_fit / reset_joint ...
     bind_to_fit(meshes, fit_root, "retarget")                # mesh stays EXACTLY as authored
 
-Why this is right (docs/ARCHITECTURE.md, "In-game skeleton behaviour"): in Deadlock the runtime joint positions
+Why this is right: in Deadlock the runtime joint positions
 come from the hero's animations; the model's bind pose only defines the vertex -> bone binding.  So the fitted
 skeleton (same names, hierarchy and order as the hero) is exported as the bind pose and the mesh is never
 re-posed.  Joints keep the hero's axis convention: a fitted joint is the hero joint rotated by the minimal
@@ -36,7 +36,7 @@ FIT_COLOR = 18                       # light blue override color for the fit joi
 __all__ = ["FitError", "create_fit_skeleton", "auto_fit", "scale_model_to_hero", "snap_joint_to_selection",
            "mirror_fit", "reset_joint", "reset_all", "toggle_fit_mode", "fit_report", "validate_fit_skeleton",
            "find_fit_root", "bind_to_fit", "rebind_keep_weights", "ordered_joints", "default_worlds",
-           "add_all_influences", "BIND_METHODS"]
+           "add_all_influences", "match_hero_proportions", "attach_as_weapon", "BIND_METHODS"]
 
 BIND_METHODS = ("retarget", "hero_transfer", "auto")
 
@@ -922,6 +922,163 @@ def rebind_keep_weights(mesh, max_influences=4):
     rec = skin_tools.capture_skin(m)
     skin_tools.remove_skin(m)
     return skin_tools.restore_skin(m, rec, max_influences)
+
+
+def match_hero_proportions(meshes, fit_root):
+    """Give the bound model the hero's bone lengths, so its parts stay joined in game.
+
+    In Deadlock every joint lands where the hero's animation clips put it, so a joint fitted further from (or closer
+    to) its parent than the hero's own joint pulls apart (or squashes) the parts around it.  This puts every fit joint
+    back at the hero's distance from its parent (keeping the fitted orientations) and reshapes the meshes to match:
+    each skinned part follows its joint and is stretched along its bone up to the next weighted joint, so neighbouring
+    parts keep touching.  The fitted pose must be the bind pose (it is right after BIND / REB).  The skins are rebuilt
+    with the same weights at the new joint positions.  Returns the number of joints that moved.
+    """
+    fit_root = _long(fit_root)
+    skin_tools._unpark_helpers()
+    joints = ordered_joints(fit_root)
+    trs = []
+    for m in meshes:
+        t = skin_tools._transform_of(m)
+        if t not in trs and exporter.find_skin_cluster(t):
+            trs.append(t)
+    if not trs:
+        raise FitError("no skinned meshes to reshape: bind the model first")
+    fw = {j: _wm(j) for j in joints}
+    # target pose: the fitted orientations with the hero's local translations (what the game does at runtime)
+    tw = {}
+    for j in joints:
+        t, _jo, _r = _default_values(j)
+        jo = cmds.getAttr(j + ".jointOrient")[0]
+        r = cmds.getAttr(j + ".rotate")[0]
+        local = _local_matrix(t, jo, r)
+        p = _parent_joint(j)
+        tw[j] = local * (tw[p] if p in tw else _parent_world(j))
+
+    recs = {m: skin_tools.capture_skin(m) for m in trs}
+    weighted = set()
+    for rec in recs.values():
+        n = rec["n"]
+        for c, j in enumerate(rec["influences"]):
+            if any(rec["flat"][v * n + c] > 1e-4 for v in range(rec["nv"])):
+                weighted.add(j)
+    F = {j: _pos(fw[j]) for j in joints}
+    seg = {}           # joint -> (inverse fit world, local end now, local end after)
+    for j in joints:
+        inv = fw[j].inverse()
+        e = _pick_aim(j, weighted, F) if j in weighted else None
+        if e is None:
+            seg[j] = (inv, None, None)
+            continue
+        d = om.MVector(om.MPoint(F[e]) * inv)
+        d2 = om.MVector(om.MPoint(_pos(tw[e])) * tw[j].inverse())
+        seg[j] = (inv, d, d2) if d.length() > 1e-6 else (inv, None, None)
+
+    # where a part starts it must stay on the part it hangs from: when the chain between them has unweighted joints
+    # (a clavicle between the torso and a sleeve) or branches off (legs off the pelvis), the hero's joint can sit
+    # elsewhere than where the parent part carries the fitted joint.  The part's start is shifted onto its parent
+    # part, fading out towards its far end (so the far end still meets the next joint).
+    shift = {}
+
+    def _carry(j, p):
+        inv, d, d2 = seg[j]
+        l = om.MVector(p * inv)
+        k = 0.0
+        if d is not None:
+            k = max(0.0, min(1.0, (l * d) / (d * d)))
+            l += (d2 - d) * k
+        return om.MVector(om.MPoint(l) * tw[j]) + shift.get(j, om.MVector()) * (1.0 - k)
+
+    for j in joints:
+        if j not in weighted:
+            continue
+        a = _parent_joint(j)
+        while a is not None and a not in weighted:
+            a = _parent_joint(a)
+        if a is not None:
+            shift[j] = _carry(a, om.MPoint(F[j])) - _pos(tw[j])
+
+    new_points = {}
+    for m, rec in recs.items():
+        sel = om.MSelectionList()
+        sel.add(skin_tools._shape_of(m))
+        mfn = om.MFnMesh(sel.getDagPath(0))
+        pts = mfn.getPoints(om.MSpace.kWorld)
+        n = rec["n"]
+        infl = rec["influences"]
+        out = om.MPointArray()
+        for v in range(rec["nv"]):
+            p = pts[v]
+            acc = om.MVector()
+            tot = 0.0
+            for c in range(n):
+                w = rec["flat"][v * n + c]
+                j = infl[c]
+                if w <= 0.0 or j not in seg:
+                    continue
+                acc += _carry(j, p) * w
+                tot += w
+            out.append(om.MPoint(acc / tot) if tot > 0 else p)
+        new_points[m] = out
+
+    moved = 0
+    for m in trs:
+        skin_tools.remove_skin(m)
+    for j in joints:
+        t, _jo, _r = _default_values(j)
+        if (om.MVector(*cmds.getAttr(j + ".translate")[0]) - om.MVector(*t)).length() > 1e-4:
+            moved += 1
+        cmds.setAttr(j + ".translate", *t)
+    for m in trs:
+        sel = om.MSelectionList()
+        sel.add(skin_tools._shape_of(m))
+        om.MFnMesh(sel.getDagPath(0)).setPoints(new_points[m], om.MSpace.kWorld)
+        skin_tools.restore_skin(m, recs[m])
+    return moved
+
+
+def _grip_point(meshes, hand_pos):
+    """Where a hand holds a stick-like prop: the point of its long axis (bounding box) nearest to ``hand_pos``."""
+    bb = cmds.exactWorldBoundingBox(meshes)
+    lo, hi = om.MVector(bb[0], bb[1], bb[2]), om.MVector(bb[3], bb[4], bb[5])
+    c = (lo + hi) * 0.5
+    ext = hi - lo
+    axis = max(range(3), key=lambda i: ext[i])
+    g = om.MVector(c)
+    g[axis] = max(lo[axis], min(hi[axis], hand_pos[axis]))
+    return g
+
+
+def attach_as_weapon(meshes, fit_root, hand="hand_R", grip=None):
+    """Make ``meshes`` (a staff, a sword ...) the hero's weapon: moved so the grip sits on the hero's ``weapon`` bone
+    (where the hero's own weapon is held) and skinned 100% to it, so the game puts it in the hero's weapon hand.
+    ``grip``: world position on the prop to hold it by (default: the point of its long axis nearest the fitted
+    ``hand`` joint).  The hero's weapon mesh is then replaced by default at Build.  Returns the weapon joint."""
+    fit_root = _long(fit_root)
+    idx = _name_index(ordered_joints(fit_root))
+    wj = idx.get("weapon")
+    if not wj:
+        raise FitError("this hero has no 'weapon' bone")
+    trs = []
+    for m in meshes:
+        t = skin_tools._transform_of(m)
+        if t not in trs:
+            trs.append(t)
+    if not trs:
+        raise FitError("select the prop's meshes")
+    for t in trs:
+        if exporter.find_skin_cluster(t):
+            skin_tools.remove_skin(t)
+    if grip is None:
+        hj = idx.get(hand)
+        hp = _pos(_wm(hj)) if hj else om.MVector()
+        grip = _grip_point(trs, hp)
+    delta = _pos(_wm(wj)) - om.MVector(*grip)
+    for t in trs:
+        cmds.move(delta.x, delta.y, delta.z, t + ".vtx[*]", relative=True, worldSpace=True)
+        nv = cmds.polyEvaluate(t, vertex=True)
+        skin_tools.apply_vertex_weights(t, [[(wj, 1.0)]] * nv, 1)
+    return wj
 
 
 def add_all_influences(mesh, fit_root, lock_weight=True):

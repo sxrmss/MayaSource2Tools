@@ -73,6 +73,9 @@ def find_skeletons():
         if kind != "fit" and not cmds.attributeQuery("s2_hero_codename", node=t, exists=True):
             continue
         if cmds.nodeType(t) == "joint":
+            # every joint of a fitted skeleton is named *_fit: only its top joint is a skeleton
+            if cmds.listRelatives(t, parent=True, type="joint"):
+                continue
             j = t
         else:
             j = top_joint(t)

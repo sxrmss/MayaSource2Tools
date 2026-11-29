@@ -4,7 +4,7 @@
   python tools\\ingame_test.py --vpk none --out research\\ingame --label vanilla
   python tools\\ingame_test.py --vpk path\\to\\pakXX_dir.vpk --out research\\ingame --label mymod
 
-Flow: (optional) install VPK as game\\citadel\\addons\\pak03_dir.vpk -> write cfg/dlmaya_test.cfg ->
+Flow: (optional) install VPK into a free game\\citadel\\addons\\pakNN_dir.vpk slot -> write cfg/dlmaya_test.cfg ->
 launch via Steam (-applaunch 1422450 ...) -> load map dl_midtown -> dismiss popups ->
 `selecthero hero_necro` via the in-game console (SendInput) -> camera shots -> grab
 console.log -> quit/kill -> ALWAYS remove the VPK + cfg (finally block).
@@ -42,7 +42,6 @@ CFGDIR = os.path.join(CITADEL, "cfg")
 CFG = os.path.join(CFGDIR, "dlmaya_test.cfg")
 LOG = os.path.join(CITADEL, "console.log")
 APPID = "1422450"
-INSTALL_NAME = "pak03_dir.vpk"
 
 # ---------------------------------------------------------------- input
 user32 = ctypes.windll.user32
@@ -179,13 +178,15 @@ def kill_game():
 # ---------------------------------------------------------------- main
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--vpk", default="none", help="VPK to install as pak03_dir.vpk, or 'none'")
+    ap.add_argument("--vpk", default="none", help="VPK to install (into a free pakNN slot, removed afterwards), or 'none'")
     ap.add_argument("--out", default=r"research\ingame")
     ap.add_argument("--label", default="vanilla")
     ap.add_argument("--map", default="dl_midtown")
     ap.add_argument("--hero", default="hero_necro")
     ap.add_argument("--timeout", type=int, default=170, help="overall seconds budget")
     ap.add_argument("--shots", default="legacy", choices=["legacy", "front"])
+    ap.add_argument("--front-dz", type=float, default=0.0,
+                    help="lower (negative) / raise the front-view camera, e.g. -40 for small heroes")
     ap.add_argument("--probe", action="store_true", help="experiment mode: stay open after setup (debug)")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
@@ -195,10 +196,15 @@ def main():
     try:
         kill_game()
         if a.vpk.lower() != "none":
-            installed = os.path.join(ADDONS, INSTALL_NAME)
-            if os.path.exists(installed):
-                sys.exit(f"{installed} already exists; refusing to overwrite")
-            shutil.copy2(a.vpk, installed); print("installed", installed)
+            # a FREE pak slot: never overwrite (and later remove) a mod that is already installed
+            sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "source2_tools", "scripts"))
+            from source2_tools.pipeline import package
+            target = os.path.join(ADDONS, package.pick_pak_name(ADDONS))
+            if os.path.exists(target):
+                raise RuntimeError(f"{target} already exists; refusing to overwrite")
+            shutil.copy2(a.vpk, target)
+            installed = target            # only now is it ours to remove in the finally block
+            print("installed", installed)
         with open(CFG, "w") as f:
             f.write("sv_cheats 1\ncitadel_coop_sandbox 1\ncitadel_allow_duplicate_heroes 1\n"
                     "sv_matchmaking_enabled 0\ncitadel_hero_testing_enabled 1\n")
@@ -222,7 +228,13 @@ def main():
             if not a.probe: kill_game()
         finally:
             if installed and os.path.exists(installed):
-                os.remove(installed); print("removed", installed)
+                for _ in range(30):              # the game may still be closing and holding the file
+                    try:
+                        os.remove(installed); print("removed", installed); break
+                    except PermissionError:
+                        time.sleep(1)
+                else:
+                    print("WARNING: could not remove", installed)
             if os.path.exists(CFG):
                 os.remove(CFG); print("removed", CFG)
             try:
@@ -276,10 +288,11 @@ def do_front(a, h, p):
     #    model + nameplates, so the camera can be pushed through the player.
     console(h, "citadel_camera_overrides_enabled 0; citadel_create_unit " + a.hero + " 1", wait=3.5)
     console(h, "citadel_photomode_enabled 1; citadel_camera_overrides_enabled 1", wait=0.3)
-    cam(h, -10, FY, -5, 58, wait=0.8); shot(h, p("front_full"))
-    cam(h, 20, FY, -20, 50, wait=0.8); shot(h, p("front_close"))
-    cam(h, 25, FY, 14, 28, wait=0.8); shot(h, p("front_face"))
-    cam(h, -10, FY + 45, -5, 58, wait=0.8); shot(h, p("front_34"))
+    dz = a.front_dz            # small heroes (Rem ...) need the camera lower
+    cam(h, -10, FY, -5 + dz, 58, wait=0.8); shot(h, p("front_full"))
+    cam(h, 20, FY, -20 + dz, 50, wait=0.8); shot(h, p("front_close"))
+    cam(h, 25, FY, 14 + dz, 28, wait=0.8); shot(h, p("front_face"))
+    cam(h, -10, FY + 45, -5 + dz, 58, wait=0.8); shot(h, p("front_34"))
     # 3) walking frames: turn around into the open hall, hold W, grab quickly (bot is behind us)
     console(h, "citadel_photomode_enabled 0; citadel_camera_overrides_enabled 0; setang 0 180 0", wait=1.0)
     cam_on = "citadel_camera_overrides_enabled 1; citadel_camera_override_x_offset -130; "              "citadel_camera_override_y_offset -34; citadel_camera_override_z_offset 0; citadel_camera_override_fov 75"

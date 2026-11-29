@@ -433,7 +433,7 @@ class BuildModWindow(ToolWindow):
             mod = hw._get_str(sg, "s2_mod_name")
             if mod and self.ed_name.text() in ("", "my_mod"):
                 self.ed_name.setText(mod)
-            for name, fn, default in hw.list_hero_meshes(info["codename"], info["workspace"]):
+            for name, fn, default in hw.list_hero_meshes(info["codename"], info["workspace"], hw.find_group("hero")):
                 it = QtWidgets.QListWidgetItem("%s   (%s)" % (name, fn.rsplit("/", 1)[-1]))
                 it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
                 it.setCheckState(Qt.Checked if default else Qt.Unchecked)

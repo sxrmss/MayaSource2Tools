@@ -39,6 +39,41 @@ SWAP_MODES = ("fit_skeleton", "legacy")     # "legacy" = re-pose the model onto 
 _LOADERS = {".dmx": ("dmx_model", "load_scene"), ".smd": ("smd", "read_smd"), ".mdl": ("mdl", "load_scene")}
 
 
+ATTR_BONE_MAP = "s2_bone_map"        # JSON {custom bone: hero bone} used for this custom model
+
+
+def bone_map_for(custom_group, hero_group, preset="valvebiped_to_deadlock"):
+    """Bone map for a custom group: the one stored at import, else the preset or a map guessed from the names of
+    the model's own skeleton (Blender / Mixamo / other rigs)."""
+    preset_map = skin_tools.load_bone_map(preset) if isinstance(preset, str) else dict(preset or {})
+    if custom_group and cmds.objExists(custom_group) and cmds.attributeQuery(ATTR_BONE_MAP, node=custom_group,
+                                                                               exists=True):
+        try:
+            m = json.loads(cmds.getAttr(custom_group + "." + ATTR_BONE_MAP) or "{}")
+            if m:
+                return m
+        except ValueError:
+            pass
+    src = _src_root_of([m for m in _mesh_transforms_under(_long(custom_group))
+                        if exporter.find_skin_cluster(m)]) if custom_group else None
+    if not src or not hero_group:
+        return preset_map
+    from .. import bonemap_guess
+    from .importer import get_s2_name
+    sk = exporter.collect_skeleton(exporter.skeleton_joints([src]))
+    for b in sk.bones:
+        b.name = bonemap_guess.clean_name(b.name)
+    hero_names = [b.name for b in hero_skeleton(hero_group).bones]
+    m, kind = bonemap_guess.best_map(sk, hero_names, preset_map)
+    if kind == "guessed":
+        # keys must match the Maya joints: map clean names back to the joints' own names
+        back = {bonemap_guess.clean_name(get_s2_name(j)): get_s2_name(j)
+                for j in exporter.skeleton_joints([src])}
+        m = {back.get(k, k): v for k, v in m.items()}
+        _set_str(custom_group, ATTR_BONE_MAP, json.dumps(m))
+    return m
+
+
 class WorkflowError(RuntimeError):
     pass
 
@@ -159,10 +194,17 @@ def _find_vmdl(hero_dir, code):
     models = os.path.join(hero_dir, "models")
     if not os.path.isdir(models):
         return ""
+    loose = ""
     for dp, _dn, fns in os.walk(models):
-        if "%s.vmdl" % code in fns and os.path.basename(dp) == code:
+        if os.path.basename(dp) != code:
+            continue
+        if "%s.vmdl" % code in fns:
             return os.path.join(dp, "%s.vmdl" % code)
-    return ""
+        # some heroes ship as <code>_wip.vmdl (Rem: familiar_wip.vmdl)
+        cand = sorted(f for f in fns if f.endswith(".vmdl") and f.startswith(code + "_") and "_lod" not in f)
+        if cand and not loose:
+            loose = os.path.join(dp, cand[0])
+    return loose
 
 
 def _hero_workspace_dir(workspace_root, code):
@@ -174,8 +216,84 @@ def default_replace_meshes(names):
     return [n for n in names if not any(w in n.lower() for w in WEAPON_WORDS)]
 
 
-def list_hero_meshes(codename, workspace_root):
-    """``[(vmdl mesh name, dmx filename, replace_by_default)]`` for the LOD0 render meshes of a decompiled hero."""
+_BODY_BONE = re.compile(r"^(root|pelvis|hip|spine|chest|neck|head|jaw|eye|brow|lip|mouth|cheek|nose|tongue|ear|"
+                        r"tail|clavicle|scapula|shoulder|arm|elbow|hand|finger|thumb|leg|knee|ankle|ball|foot|toe|"
+                        r"hat|hair|cloth|clothes|skirt|coat|cape|belt|breast|belly|eyelid|lid)s?(?![a-z])", re.I)
+
+
+def prop_meshes(hero_group):
+    """vmdl names of the hero meshes that are props (ability items, weapons ...): mostly skinned to bones that
+    are not body bones, e.g. Rem's ``pillow_*`` / ``balloon_*``.  Needs the hero imported in the scene."""
+    import maya.api.OpenMaya as om
+    import maya.api.OpenMayaAnim as oma
+    from .importer import get_s2_name, sel_obj, sel_path
+    sums = {}
+    if not hero_group or not cmds.objExists(hero_group):
+        return set()
+    for m in _mesh_transforms_under(_long(hero_group)):
+        sc = exporter.find_skin_cluster(m)
+        if not sc:
+            continue
+        try:
+            fn = oma.MFnSkinCluster(sel_obj(sc))
+            infl = [get_s2_name(dp.fullPathName()) for dp in fn.influenceObjects()]
+            shape = cmds.listRelatives(m, shapes=True, noIntermediate=True, fullPath=True)[0]
+            weights, n = fn.getWeights(sel_path(shape), om.MObject())
+        except Exception:  # noqa: BLE001
+            continue
+        tot = [0.0] * n
+        for k, w in enumerate(weights):
+            tot[k % n] += w
+        key = _get_str(m, ATTR_MESH, m.split("|")[-1])       # one vmdl mesh can be several Maya meshes
+        acc = sums.setdefault(key, [0.0, 0.0])
+        acc[0] += sum(w for w, name in zip(tot, infl) if _BODY_BONE.match(name))
+        acc[1] += sum(tot)
+    return {k for k, (body, total) in sums.items() if total > 0 and body / total < 0.5}
+
+
+WEAPON_BONE = "weapon"
+
+
+def swap_has_weapon(swap_group=None):
+    """True when the swapped model carries its own weapon (a mesh skinned to the hero's ``weapon`` bone, see
+    ``skeleton_fit.attach_as_weapon``): then the hero's weapon meshes are replaced by default."""
+    from .importer import get_s2_name
+    swap_group = swap_group or find_group("swap")
+    if not swap_group or not cmds.objExists(swap_group):
+        return False
+    for m in _mesh_transforms_under(_long(swap_group)):
+        sc = exporter.find_skin_cluster(m)
+        if not sc:
+            continue
+        flat, n, infl, nv = skin_tools.read_weights(sc, m)
+        for c, j in enumerate(infl):
+            if get_s2_name(j) == WEAPON_BONE and any(flat[v * n + c] > 0.5 for v in range(nv)):
+                return True
+    return False
+
+
+def default_replace_list(names, hero_group=None, swap_group=None):
+    """Hero meshes replaced by default: everything but weapons and props, plus the weapons when the model brings
+    its own (:func:`swap_has_weapon`)."""
+    props = set()
+    try:
+        props = prop_meshes(hero_group)
+    except Exception:  # noqa: BLE001
+        pass
+    out = [n for n in default_replace_meshes(names) if n not in props]
+    try:
+        own_weapon = swap_has_weapon(swap_group)
+    except Exception:  # noqa: BLE001
+        own_weapon = False
+    if own_weapon:
+        out += [n for n in names if n not in out and any(w in n.lower() for w in WEAPON_WORDS)]
+    return out
+
+
+def list_hero_meshes(codename, workspace_root, hero_group=None):
+    """``[(vmdl mesh name, dmx filename, replace_by_default)]`` for the LOD0 render meshes of a decompiled hero.
+    With ``hero_group`` (the imported hero), props found by :func:`prop_meshes` are not replaced by default; the
+    weapon is when the swapped model carries its own (:func:`swap_has_weapon`)."""
     from ..pipeline import vmdl
     code = short_code(codename)
     path = _find_vmdl(_hero_workspace_dir(workspace_root, code), code)
@@ -183,7 +301,7 @@ def list_hero_meshes(codename, workspace_root):
         return []
     doc = vmdl.load(path)
     rows = [(n, f) for n, f in vmdl.list_render_meshes(doc) if vmdl.lod_of(n)[1] == 0]
-    keep = set(default_replace_meshes([n for n, _f in rows]))
+    keep = set(default_replace_list([n for n, _f in rows], hero_group))
     return [(n, f, n in keep) for n, f in rows]
 
 
@@ -274,11 +392,14 @@ def import_hero(codename, workspace_root, deadlock_root=None, s2v=None, log=None
 
 
 # --------------------------------------------------------------------------- custom model
-def load_custom_scene(path):
+def load_custom_scene(path, log=None):
     import importlib
+    from . import maya_model_import
     ext = os.path.splitext(path)[1].lower()
+    if ext in maya_model_import.MAYA_EXTS:
+        return maya_model_import.load_scene(path, log=log)
     if ext not in _LOADERS:
-        raise WorkflowError("Unsupported model format %r (use .mdl, .smd or .dmx)." % ext)
+        raise WorkflowError("Unsupported model format %r (use .mdl, .smd, .dmx, .fbx, .obj, .ma or .mb)." % ext)
     mod, fn = _LOADERS[ext]
     return getattr(importlib.import_module("source2_tools.formats." + mod), fn)(path)
 
@@ -314,16 +435,26 @@ def import_custom_model(path, hero_group, bone_map_name="valvebiped_to_deadlock"
     info = _require_info(hero_group)
     stem = sanitize_name(name or os.path.splitext(os.path.basename(path))[0])
     _step(progress, 0.05, "Reading %s" % os.path.basename(path))
-    scene = load_custom_scene(path)
+    scene = load_custom_scene(path, log=log)
     tex_dir = os.path.join(info["workspace"], info["codename"], "textures", stem)
     _step(progress, 0.3, "Converting textures")
     flags = _resolve_source1_textures(scene, path, tex_dir, log)
     fit_res = None
+    used_map = {}
     if fit:
         bm = skin_tools.load_bone_map(bone_map_name) if isinstance(bone_map_name, str) else bone_map_name
         if scene.skeleton.bones:
+            from .. import bonemap_guess
+            hero_names = [b.name for b in hero_skeleton(hero_group).bones]
+            bm, kind = bonemap_guess.best_map(scene.skeleton, hero_names, bm)
+            if kind == "guessed":
+                _say(log, "fit: bones recognised by name: %d (%s)" % (
+                    len(bm), ", ".join("%s>%s" % kv for kv in list(bm.items())[:12])))
+            used_map = bm
             _step(progress, 0.45, "Fitting to the hero")
             fit_res = fitting.fit_custom_to_hero(scene, hero_skeleton(hero_group), bm, rotate_z=rotate_z)
+            if fit_res.mirrored:
+                used_map = fitting.swap_sides(used_map)
             for n in fit_res.notes:
                 _say(log, "fit: " + n)
             _say(log, "fit: rotate %.1f deg, scale %.4f, offset (%.2f, %.2f)" % (
@@ -353,6 +484,8 @@ def import_custom_model(path, hero_group, bone_map_name="valvebiped_to_deadlock"
                 _set_flag(sh, "s2_double_sided", True)
     grp = res["group"]
     _set_str(grp, "s2_source", os.path.abspath(path))
+    if fit and scene.skeleton.bones:
+        _set_str(grp, ATTR_BONE_MAP, json.dumps(used_map))
     if fit_res is not None:
         _set_str(grp, "s2_fit", json.dumps({"rotate_z": fit_res.rotate_z, "scale": fit_res.scale,
                                             "translate": list(fit_res.translate)}))
@@ -710,8 +843,9 @@ def build_mod(swap_group, mod_name, replace_meshes=None, install=False, log=None
         src_doc = vmdl.load(info["vmdl"])
         rows = [(n, f) for n, f in vmdl.list_render_meshes(src_doc) if vmdl.lod_of(n)[1] == 0]
         all_names = [n for n, _f in rows]
-        repl = [n for n in (replace_meshes if replace_meshes is not None else default_replace_meshes(all_names))
-                if n in all_names]
+        if replace_meshes is None:
+            replace_meshes = default_replace_list(all_names, find_group("hero"), swap_group)
+        repl = [n for n in replace_meshes if n in all_names]
         if not repl:
             raise WorkflowError("No hero mesh selected for replacement.")
         main = code if code in repl else repl[0]

@@ -21,7 +21,8 @@ from typing import Dict, List, Optional, Tuple
 
 from . import scene as S
 
-__all__ = ["FitResult", "side_pairs", "facing_angle", "detect_rotation", "compute_fit", "fit_custom_to_hero"]
+__all__ = ["FitResult", "side_pairs", "facing_angle", "detect_rotation", "compute_fit", "fit_custom_to_hero",
+           "mesh_foot_angle", "swap_sides"]
 
 # destination (hero) joints whose heights drive the uniform scale fit
 CORE_DST = ("pelvis", "spine_1", "spine_2", "spine_3", "neck_0", "head", "leg_upper_L", "leg_upper_R",
@@ -37,6 +38,7 @@ class FitResult:
     translate: Tuple[float, float, float] = (0.0, 0.0, 0.0)
     notes: List[str] = field(default_factory=list)
     joints_used: List[Tuple[str, str]] = field(default_factory=list)   # (custom joint, hero joint) of the scale fit
+    mirrored: bool = False                  # the model's left / right bone names are swapped (see fit_custom_to_hero)
 
 
 # --------------------------------------------------------------------------- facing
@@ -68,21 +70,22 @@ def side_pairs(skel: S.Skeleton) -> List[Tuple[int, int]]:
     return [(left[k], right[k]) for k in left if k in right]
 
 
+_TOE = re.compile(r"(^|[^a-z])(toe|toes|ball)(\d*|base)($|[^a-z])")
+
+
 def _toe_vectors(skel: S.Skeleton, world) -> List[Tuple[float, float]]:
+    """Foot -> toe directions (whole-word toe / ball bones only: not "balloon", "football" ...)."""
     out = []
     for i, b in enumerate(skel.bones):
         n = b.name.lower()
-        if b.parent >= 0 and ("toe" in n or "ball" in n) and "toe" not in skel.bones[b.parent].name.lower():
+        if b.parent >= 0 and _TOE.search(n) and not _TOE.search(skel.bones[b.parent].name.lower()):
             a, p = world[i], world[b.parent]
             out.append((a[0] - p[0], a[1] - p[1]))
     return out
 
 
-def facing_angle(skel: S.Skeleton) -> Optional[Tuple[float, str]]:
-    """Facing direction of ``skel`` as an angle in degrees about +Z (0 = +X, 90 = +Y, -90 = -Y), plus a
-    note on how it was derived.  Left is assumed to be 90 deg counter-clockwise from facing (true for
-    Source 1 and Source 2 rigs).  ``None`` when neither side pairs nor toes are found."""
-    world = [w[0] for w in skel.world_transforms()]
+def _lateral_angle(skel: S.Skeleton, world) -> Optional[float]:
+    """Facing from the left / right bone NAMES (left is 90 deg counter-clockwise from facing)."""
     pairs = side_pairs(skel)
     core = [(l, r) for l, r in pairs if any(w in skel.bones[l].name.lower() for w in _CORE_WORDS)]
     use = core if len(core) >= 2 else pairs
@@ -90,12 +93,24 @@ def facing_angle(skel: S.Skeleton) -> Optional[Tuple[float, str]]:
     for l, r in use:
         lx += world[l][0] - world[r][0]
         ly += world[l][1] - world[r][1]
-    lateral = None
     if math.hypot(lx, ly) > 1e-4:
-        lateral = math.degrees(math.atan2(ly, lx)) - 90.0
+        return math.degrees(math.atan2(ly, lx)) - 90.0
+    return None
+
+
+def _toe_angle(skel: S.Skeleton, world) -> Optional[float]:
     tv = _toe_vectors(skel, world)
     tx, ty = sum(v[0] for v in tv), sum(v[1] for v in tv)
-    toes = math.degrees(math.atan2(ty, tx)) if tv and math.hypot(tx, ty) > 1e-4 else None
+    return math.degrees(math.atan2(ty, tx)) if tv and math.hypot(tx, ty) > 1e-4 else None
+
+
+def facing_angle(skel: S.Skeleton) -> Optional[Tuple[float, str]]:
+    """Facing direction of ``skel`` as an angle in degrees about +Z (0 = +X, 90 = +Y, -90 = -Y), plus a
+    note on how it was derived.  Left is assumed to be 90 deg counter-clockwise from facing (true for
+    Source 1 and Source 2 rigs).  ``None`` when neither side pairs nor toes are found."""
+    world = [w[0] for w in skel.world_transforms()]
+    lateral = _lateral_angle(skel, world)
+    toes = _toe_angle(skel, world)
     if lateral is not None and toes is not None:
         d = abs((lateral - toes + 180.0) % 360.0 - 180.0)
         if d > 135.0:
@@ -106,6 +121,61 @@ def facing_angle(skel: S.Skeleton) -> Optional[Tuple[float, str]]:
     if toes is not None:
         return toes, "foot direction"
     return None
+
+
+_FOOT_DST = re.compile(r"^(ankle|ball|toe)_?\d*_?[LR]$", re.I)
+
+
+def mesh_foot_angle(scene: S.Scene, bone_map: Optional[Dict[str, str]] = None) -> Optional[float]:
+    """Facing (degrees about +Z, like :func:`facing_angle`) from the shoes: the vertices skinned to the foot bones sit
+    mostly in front of the ankle.  ``None`` when there are no weighted feet or the offset is too small to trust."""
+    sk = scene.skeleton
+    if not sk.bones:
+        return None
+    feet = set()
+    for i, b in enumerate(sk.bones):
+        hero = (bone_map or {}).get(b.name) or b.name
+        if _FOOT_DST.match(hero):
+            feet.add(i)
+    if not feet:
+        return None
+    world = [w[0] for w in sk.world_transforms()]
+    # the ankle of each foot bone: its topmost foot ancestor (ball / toe bones belong to the ankle above them)
+    def ankle_of(i):
+        while sk.bones[i].parent in feet:
+            i = sk.bones[i].parent
+        return i
+    sx = sy = 0.0
+    count = 0
+    zs = [world[i][2] for i in feet]
+    for m in scene.meshes:
+        for p, wl in zip(m.positions, m.weights or []):
+            if not wl:
+                continue
+            bi, w = max(wl, key=lambda t: t[1])
+            if bi not in feet or w < 0.5:
+                continue
+            a = world[ankle_of(bi)]
+            sx += p[0] - a[0]
+            sy += p[1] - a[1]
+            count += 1
+    if count < 4:
+        return None
+    sx /= count
+    sy /= count
+    # trust it only when the shoes clearly stick out (relative to the foot height above the floor)
+    size = max(max(zs) - min(min(p[2] for m in scene.meshes for p in m.positions), min(zs)), 1e-3)
+    if math.hypot(sx, sy) < 0.08 * size:
+        return None
+    return math.degrees(math.atan2(sy, sx))
+
+
+def swap_sides(bone_map: Dict[str, str]) -> Dict[str, str]:
+    """``bone_map`` with every hero ``_L`` / ``_R`` target swapped (for rigs whose left / right names are mirrored)."""
+    def flip(h):
+        m = re.match(r"^(.*_)([LR])$", h)
+        return m.group(1) + ("R" if m.group(2) == "L" else "L") if m else h
+    return {k: flip(v) for k, v in bone_map.items()}
 
 
 def _norm180(a: float) -> float:
@@ -154,8 +224,11 @@ def _mapped_pairs(src: S.Skeleton, dst: S.Skeleton, bone_map: Optional[Dict[str,
 
 
 def compute_fit(src: S.Skeleton, dst: S.Skeleton, bone_map: Optional[Dict[str, str]] = None,
-                rotate_z: Optional[float] = None) -> FitResult:
-    """Rotation / scale / translation placing ``src`` over ``dst`` (see module docstring)."""
+                rotate_z: Optional[float] = None, src_ground: float = 0.0) -> FitResult:
+    """Rotation / scale / translation placing ``src`` over ``dst`` (see module docstring).
+
+    ``src_ground``: height of the custom model's floor (lowest vertex); heights are measured from it and the
+    model is moved so it stands on the hero's floor (z=0)."""
     res = FitResult()
     if rotate_z is None:
         rot, why = detect_rotation(src, dst)
@@ -176,7 +249,7 @@ def compute_fit(src: S.Skeleton, dst: S.Skeleton, bone_map: Optional[Dict[str, s
     use = core if len(core) >= 3 else pairs
     num = den = 0.0
     for si, di, sn, dn in use:
-        zs, zd = sw[si][2], dw[di][2]
+        zs, zd = sw[si][2] - src_ground, dw[di][2]
         num += zs * zd
         den += zs * zs
         res.joints_used.append((sn, dn))
@@ -197,7 +270,7 @@ def compute_fit(src: S.Skeleton, dst: S.Skeleton, bone_map: Optional[Dict[str, s
         q = S.euler_to_quat(0.0, res.rotate_z, 0.0)
         sp = S.quat_rotate(q, sw[si])
         dp = dw[di]
-        res.translate = (dp[0] - sp[0] * res.scale, dp[1] - sp[1] * res.scale, 0.0)
+        res.translate = (dp[0] - sp[0] * res.scale, dp[1] - sp[1] * res.scale, -src_ground * res.scale)
     else:
         res.notes.append("no mapped joints: not translated")
     return res
@@ -215,7 +288,33 @@ def fit_custom_to_hero(scene: S.Scene, hero_scene, bone_map: Optional[Dict[str, 
     (degrees); ``None`` auto-detects it.
     """
     dst = hero_scene.skeleton if hasattr(hero_scene, "skeleton") else hero_scene
-    fit = compute_fit(scene.skeleton, dst, bone_map, rotate_z)
+    zs = [p[2] for m in scene.meshes for p in m.positions]
+    ground = min(zs) if zs else 0.0
+    if abs(ground) < 1.0:                     # already standing on the floor (most Source models)
+        ground = 0.0
+    mirrored_note = None
+    if rotate_z is None:
+        # left / right names that disagree with where the feet point (toe bones, else the shoes) mean the rig's sides
+        # are named mirrored (common in exports from other tools): trust the feet, the caller swaps L / R in the map
+        world = [w[0] for w in scene.skeleton.world_transforms()]
+        names = _lateral_angle(scene.skeleton, world)
+        feet = _toe_angle(scene.skeleton, world)
+        if feet is None:
+            feet = mesh_foot_angle(scene, bone_map)
+        if names is not None and feet is not None and abs(_norm180(names - feet)) > 135.0:
+            fd = facing_angle(dst)
+            rotate_z = _norm180((fd[0] if fd else 0.0) - feet)
+            snapped = round(rotate_z / 90.0) * 90.0
+            if abs(rotate_z - snapped) <= 10.0:
+                rotate_z = _norm180(snapped)
+            mirrored_note = ("left/right bone names are mirrored (the feet point the other way): facing taken from "
+                             "the feet, left and right swapped")
+    fit = compute_fit(scene.skeleton, dst, bone_map, rotate_z, src_ground=ground)
+    if mirrored_note:
+        fit.mirrored = True
+        fit.notes = [mirrored_note]
+    if ground:
+        fit.notes.append("model floor at %.1f: moved onto the hero's floor" % ground)
     if apply:
         apply_fit(scene, fit)
     return fit

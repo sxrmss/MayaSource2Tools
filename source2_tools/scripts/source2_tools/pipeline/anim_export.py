@@ -209,7 +209,9 @@ def load_clip(codename, name, workspace_root, deadlock_root=None, s2v=None, prog
     path = export_clips(codename, [info.name], workspace_root, deadlock_root, s2v, progress)[info.name]
     anims = gltf.load_animations(path, names=[info.gltf_name], fps=fps)
     if not anims:
-        raise ToolError("Clip %s is not in %s" % (info.gltf_name, path))
+        raise ToolError("Clip %s can't be previewed: it has no bone animation that Source2Viewer can export "
+                        "(some ability / event clips only drive effects or other clips). Try another clip."
+                        % info.name)
     anim = anims[0]
     anim.name = info.name
     return anim

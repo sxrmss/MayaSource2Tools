@@ -167,3 +167,14 @@ class AnimTests(unittest.TestCase):
         cmds.setAttr(grp + ".s2_hero_codename", "necro", type="string")
         found = anim.find_skeletons()
         self.assertTrue(found and found[0][2] == "hero")
+
+    def test_find_skeletons_fit_lists_only_top_joint(self):
+        # every joint of a fitted skeleton ends in _fit: the browser must offer the skeleton once, not per joint
+        cmds.select(clear=True)
+        top = cmds.joint(name="pelvis_fit")
+        cmds.joint(name="spine_0_fit")
+        cmds.joint(name="neck_0_fit")
+        cmds.select(clear=True)
+        fits = [f for f in anim.find_skeletons() if f[2] == "fit"]
+        self.assertEqual([f[1].split("|")[-1] for f in fits], ["pelvis_fit"])
+        cmds.delete(top)

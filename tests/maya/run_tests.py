@@ -794,11 +794,12 @@ if __name__ == "__main__":
     pats = [a for a in sys.argv[1:] if not a.startswith("-")]
     from anim_tests import AnimTests  # noqa: E402
     from rig_tests import RigTests  # noqa: E402
+    from import_tests import ImportTests  # noqa: E402
     loader = unittest.TestLoader()
     suite = unittest.TestSuite()
     for cls in (ConvertTests, RoundTripTests, SkinToolTests, ValidateTests, MaterialsExportTests, HeroWorkflowTests,
                 PanelTests, PluginTests, InstallTests, GravesTests, ReviewFixTests, AnimTests, TexturesTests, RigTests,
-                ShelfDescriptionTests, CommandTests, HelperBoneTests, IconScriptTests):
+                ShelfDescriptionTests, CommandTests, HelperBoneTests, IconScriptTests, ImportTests):
         for name in loader.getTestCaseNames(cls):
             if not pats or any(p in "%s.%s" % (cls.__name__, name) for p in pats):
                 suite.addTest(cls(name))

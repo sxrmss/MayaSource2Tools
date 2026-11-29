@@ -24,6 +24,7 @@ OPTIONS = {
     "s2_import_fit": (1, None),          # Import Model: fit (rotate/scale/offset) to the hero
     "s2_fit_scale": (1, None),           # Fit Skeleton: also scale the model to the hero's proportions
     "s2_smooth_strength": (0.5, None),
+    "s2_match_proportions": (1, None),   # Bind: give the model the hero's bone lengths (parts stay joined in game)
 }
 
 
@@ -258,11 +259,11 @@ def import_hero(code=None, log=None, progress=None, interactive=True):
 
 @command("Import Model")
 def import_model(path=None, fit=None, log=None, progress=None):
-    """Import a .mdl/.smd/.dmx.  With a hero in the scene and the 'Fit to hero' option the model is rotated /
+    """Import a .mdl/.smd/.dmx/.fbx/.obj/.ma/.mb.  With a hero in the scene and the 'Fit to hero' option the model is rotated /
     scaled / moved onto the hero; otherwise it is imported as authored.  Returns the import dict."""
     if path is None:
         r = cmds.fileDialog2(fileMode=1, caption="Import model", dialogStyle=2,
-                             fileFilter="Source models (*.mdl *.smd *.dmx);;All files (*.*)")
+                             fileFilter="Models (*.mdl *.smd *.dmx *.fbx *.obj *.ma *.mb);;All files (*.*)")
         if not r:
             return None
         path = r[0]
@@ -307,7 +308,8 @@ def fit_skeleton(auto=True, scale=None, log=None):
     if auto and custom:
         src = _source_root(custom)
         if src:
-            res = sf.auto_fit(root, src, DEFAULT_MAP, scale_model=custom if scale else None)
+            res = sf.auto_fit(root, src, _hw().bone_map_for(custom, hero, DEFAULT_MAP),
+                              scale_model=custom if scale else None)
             (log or info)("auto-fit: %d mapped, %d placed relative; model scale x%.4f"
                           % (res["mapped"], res["unmapped"], res["scale"]))
         else:
@@ -391,15 +393,40 @@ def bind(method=None, log=None):
         custom = hw.adopt_meshes(sel)["group"]
     meshes = hw._mesh_transforms_under(custom)
     with progress_scope("Bind (%s)" % method):
-        res = sf.bind_to_fit(meshes, root, method, DEFAULT_MAP, hero)
+        res = sf.bind_to_fit(meshes, root, method, hw.bone_map_for(custom, hero, DEFAULT_MAP), hero)
         grp, out = None, []
         if res["meshes"]:
             name = custom.split("|")[-1]
             name = name[:-len("_custom")] if name.endswith("_custom") else name
             grp, out, _m = hw._finish_swap(res["meshes"], hw.hero_info(hero), custom, hero, name or None, True,
                                            log or info)
+            if get_option("s2_match_proportions"):
+                moved = sf.match_hero_proportions(out or res["meshes"], root)
+                (log or info)("bind: %d joints set to the hero's bone lengths, model reshaped to match" % moved)
     notify("Bound %d mesh(es) (%s)" % (len(res["meshes"]), res["method"]))
     return {"group": grp, "meshes": out or res["meshes"], "method": res["method"]}
+
+
+@command("Match Hero Proportions")
+def match_proportions(*_a):
+    """Give the bound model the hero's bone lengths so its parts stay joined under the hero's animations."""
+    sg = swap_group()
+    if not sg:
+        raise UserError("Bind the model first.")
+    moved = _sf().match_hero_proportions(_hw()._mesh_transforms_under(sg), fit_root())
+    notify("Model matched to the hero's bone lengths (%d joints moved)" % moved)
+    return moved
+
+
+@command("Use as Weapon")
+def use_as_weapon(*_a):
+    """Make the selected (bound) prop meshes the hero's weapon: held where the hero holds theirs."""
+    sel = _selected_mesh_transforms()
+    if not sel:
+        raise UserError("Select your model's weapon / prop meshes (after BIND).")
+    _sf().attach_as_weapon(sel, fit_root())
+    notify("%d mesh(es) now replace the hero's weapon" % len(sel))
+    return sel
 
 
 @command("Rebind")
@@ -591,6 +618,11 @@ def mods_window(*_a):
 def set_bind_method(method):
     set_option("s2_bind_method", method)
     info("bind method: " + method)
+
+
+def set_match_proportions(on):
+    set_option("s2_match_proportions", int(bool(on)))
+    info("bind: match hero proportions " + ("on" if on else "off"))
 
 
 def set_mirror_dir(direction):
