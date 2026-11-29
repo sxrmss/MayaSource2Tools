@@ -256,6 +256,11 @@ def settings():
     commands.settings()
 
 
+def check_for_updates():
+    from . import update
+    update.check_now()
+
+
 def about():
     from .. import __version__
     _dialog("About Source2 Tools", "Source2 Tools for Maya %s\nModding Deadlock (Source 2) from Maya." % __version__)
@@ -320,6 +325,7 @@ def build_menu():
     _item("Save Source2 shelf as a shelf file", save_shelf, sub)
     _item("About", about, sub)
     cmds.menuItem(divider=True, parent=m)
+    _item("Check for updates...", check_for_updates, m)
     _item("Uninstall Source2 Tools...", uninstall_plugin, m)
     return m
 

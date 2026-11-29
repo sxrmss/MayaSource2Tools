@@ -526,7 +526,7 @@ def show_mods():
 class SettingsWindow(ToolWindow):
     KEY = "settings"
     TITLE = "Source2 - Settings"
-    SIZE = (560, 260)
+    SIZE = (560, 290)
     LOG_HEIGHT = 70
 
     def __init__(self):
@@ -546,6 +546,13 @@ class SettingsWindow(ToolWindow):
             grid.addWidget(btn, i, 2)
             self.ed[key] = edit
         grid.setColumnStretch(1, 1)
+        upd = QtWidgets.QHBoxLayout()
+        self.cb_update = QtWidgets.QCheckBox("Check for updates when Maya starts")
+        b3 = QtWidgets.QPushButton("Check now")
+        b3.clicked.connect(lambda *_a: self.on_check_updates())
+        upd.addWidget(self.cb_update)
+        upd.addWidget(b3)
+        upd.addStretch(1)
         row = QtWidgets.QHBoxLayout()
         b1 = QtWidgets.QPushButton("Auto-detect")
         b2 = QtWidgets.QPushButton("Save")
@@ -555,6 +562,7 @@ class SettingsWindow(ToolWindow):
         row.addWidget(b2)
         row.addStretch(1)
         self.body.addLayout(grid)
+        self.body.addLayout(upd)
         self.body.addLayout(row)
         self.body.addStretch(1)
         self.load()
@@ -571,6 +579,7 @@ class SettingsWindow(ToolWindow):
             st = panel.get_settings()
             for k, e in self.ed.items():
                 e.setText(st.get(k) or "")
+            self.cb_update.setChecked(bool(st.get("update_check", True)))
         except Exception as e:  # noqa: BLE001
             self.log(str(e))
 
@@ -594,9 +603,14 @@ class SettingsWindow(ToolWindow):
             st = panel.get_settings()
             for k, e in self.ed.items():
                 st.set(k, e.text().strip())
+            st.set("update_check", self.cb_update.isChecked())
             st.save()
             self.log("saved " + st.path)
         self.run("save settings", go)
+
+    def on_check_updates(self):
+        from . import update
+        update.check_now()
 
 
 def show_settings():

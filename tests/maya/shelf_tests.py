@@ -32,6 +32,9 @@ class ShelfDescriptionTests(unittest.TestCase):
         self.assertIsNone(shelf.save_shelf_file())
         self.assertIsNone(menu.build_menu())
         shelf.build_when_ready()      # must not raise
+        from source2_tools.ui import update
+        self.assertIsNone(update.check_on_startup())   # no network check in batch mode
+        self.assertTrue(callable(menu.check_for_updates))
 
     def test_every_button_has_command_and_icons(self):
         names = [b.name for b in shelf.all_buttons()]

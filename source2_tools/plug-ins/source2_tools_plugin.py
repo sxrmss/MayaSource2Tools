@@ -17,7 +17,6 @@ import maya.OpenMayaMPx as ompx
 from maya import cmds
 
 PLUGIN_VENDOR = "Source2 Tools"
-PLUGIN_VERSION = "0.1.0"
 
 
 def _ensure_paths(plugin_dir=None):
@@ -34,6 +33,11 @@ def _ensure_paths(plugin_dir=None):
 
 
 _ensure_paths()
+
+try:
+    from source2_tools import __version__ as PLUGIN_VERSION
+except ImportError:
+    PLUGIN_VERSION = "0"
 
 
 # --------------------------------------------------------------------------- loading helpers
@@ -205,6 +209,11 @@ def initializePlugin(mobject):
         shelf.build_when_ready()
     except Exception:
         om1.MGlobal.displayWarning("[Source2] shelf not built: %s" % traceback.format_exc().splitlines()[-1])
+    try:
+        from source2_tools.ui import update
+        update.check_on_startup()
+    except Exception:
+        pass
 
 
 def uninitializePlugin(mobject):

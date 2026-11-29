@@ -1,6 +1,10 @@
 """Build the tester/creator release zip.
 
-    python tools/build_release.py [--no-s2v]
+    python tools/build_release.py [--no-s2v] [--publish]
+
+--publish uploads the zip as GitHub release v<version> (needs the gh CLI, logged in).  Installed copies of the
+plug-in find it through their update check.  Bump __version__ in source2_tools/scripts/source2_tools/__init__.py
+first: the updater only offers versions newer than the installed one.
 
 Output: dist/Source2Tools_Maya_v<version>.zip containing
     Source2Tools_Maya_v<version>/
@@ -12,6 +16,7 @@ import hashlib
 import os
 import re
 import shutil
+import subprocess
 import sys
 import zipfile
 
@@ -20,6 +25,8 @@ MODULE = os.path.join(REPO, "source2_tools")
 S2V = os.path.join(REPO, "tools", "Source2Viewer-CLI")
 SKIP_DIRS = {"__pycache__", ".pytest_cache"}
 SKIP_EXT = {".pyc", ".pyo"}
+sys.path.insert(0, os.path.join(MODULE, "scripts"))
+from source2_tools.pipeline.updater import GITHUB_REPO  # noqa: E402
 
 
 def version():
@@ -42,6 +49,8 @@ def copy_module(dst):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--no-s2v", action="store_true", help="don't bundle Source2Viewer-CLI")
+    ap.add_argument("--publish", action="store_true", help="create GitHub release v<version> with the zip")
+    ap.add_argument("--notes", default="", help="release notes (markdown) for --publish; default: generated")
     a = ap.parse_args()
     ver = version()
     name = "Source2Tools_Maya_v%s" % ver
@@ -70,6 +79,18 @@ def main():
                 z.write(p, os.path.relpath(p, os.path.dirname(stage)))
     h = hashlib.sha256(open(out, "rb").read()).hexdigest()
     print("built %s (%.1f MB) sha256 %s" % (out, os.path.getsize(out) / 1e6, h))
+    if a.publish:
+        publish(ver, out, a.notes)
+
+
+def publish(ver, zip_path, notes=""):
+    tag = "v" + ver
+    if subprocess.run(["gh", "release", "view", tag, "--repo", GITHUB_REPO], capture_output=True).returncode == 0:
+        sys.exit("release %s already exists on %s; bump __version__ first" % (tag, GITHUB_REPO))
+    cmd = ["gh", "release", "create", tag, zip_path, "--repo", GITHUB_REPO, "--title", "Source2 Tools " + ver]
+    cmd += ["--notes", notes] if notes else ["--generate-notes"]
+    subprocess.run(cmd, check=True)
+    print("published %s on %s" % (tag, GITHUB_REPO))
 
 
 if __name__ == "__main__":

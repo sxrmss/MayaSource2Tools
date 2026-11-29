@@ -15,11 +15,22 @@ import shutil
 import sys
 
 MOD_NAME = "source2_tools"
-MOD_VERSION = "0.1.0"
 PLUGIN_FILE = "source2_tools_plugin.py"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODULE_ROOT = os.path.dirname(HERE)           # .../source2_tools  (contains plug-ins, scripts, icons)
+
+
+def _module_version():
+    import re
+    try:
+        with open(os.path.join(MODULE_ROOT, "scripts", "source2_tools", "__init__.py")) as fh:
+            return re.search(r'__version__\s*=\s*"([^"]+)"', fh.read()).group(1)
+    except (OSError, AttributeError):
+        return "0"
+
+
+MOD_VERSION = _module_version()
 
 _IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", "install", "tests", ".git")
 
@@ -168,6 +179,10 @@ def onMayaDroppedPythonFile(*_args):
 
 if __name__ == "__main__":
     args = sys.argv[1:]
+    unknown = [a for a in args if a not in ("--copy", "--uninstall")]
+    if unknown:
+        print(__doc__)
+        sys.exit("unknown option(s): %s" % " ".join(unknown))
     if "--uninstall" in args:
         print("removed:", uninstall_files())
     else:

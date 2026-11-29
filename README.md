@@ -29,6 +29,16 @@ You'll get a new **Source2** shelf tab and a **Source2** menu at the top of Maya
 
 To remove it later: **Source2 menu → Uninstall Source2 Tools…**, then restart Maya.
 
+### Updates
+
+The plugin keeps itself up to date. Once a day, when Maya starts, it quietly checks for a new version. If there is
+one, it asks: **Update now**, read what's new, skip that version, or later. After updating, restart Maya.
+Your settings, scenes and mods aren't touched, and the previous version is kept next to it
+(`source2_tools.previous`) just in case.
+
+Want to check yourself? **Source2 menu → Check for updates…**. To turn the daily check off, untick
+*Check for updates when Maya starts* in **SET**.
+
 ---
 
 ## The shelf
