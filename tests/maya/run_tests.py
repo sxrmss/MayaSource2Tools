@@ -429,7 +429,8 @@ class InstallTests(unittest.TestCase):
         tmp = tempfile.mkdtemp(prefix="s2t_mod_")
         mod_file, mpath = install.install_files("dev", tmp)
         txt = open(mod_file).read()
-        self.assertTrue(txt.startswith("+ source2_tools 0.1.0 "))
+        from source2_tools import __version__
+        self.assertTrue(txt.startswith("+ source2_tools %s " % __version__))
         self.assertIn("plug-ins", txt)
         mod_file, mpath = install.install_files("copy", tmp)
         self.assertTrue(os.path.isfile(os.path.join(mpath, "plug-ins", "source2_tools_plugin.py")))
@@ -794,12 +795,12 @@ if __name__ == "__main__":
     pats = [a for a in sys.argv[1:] if not a.startswith("-")]
     from anim_tests import AnimTests  # noqa: E402
     from rig_tests import RigTests  # noqa: E402
-    from import_tests import ImportTests  # noqa: E402
+    from import_tests import ImportTests, OldMayaApiTests  # noqa: E402
     loader = unittest.TestLoader()
     suite = unittest.TestSuite()
     for cls in (ConvertTests, RoundTripTests, SkinToolTests, ValidateTests, MaterialsExportTests, HeroWorkflowTests,
                 PanelTests, PluginTests, InstallTests, GravesTests, ReviewFixTests, AnimTests, TexturesTests, RigTests,
-                ShelfDescriptionTests, CommandTests, HelperBoneTests, IconScriptTests, ImportTests):
+                ShelfDescriptionTests, CommandTests, HelperBoneTests, IconScriptTests, ImportTests, OldMayaApiTests):
         for name in loader.getTestCaseNames(cls):
             if not pats or any(p in "%s.%s" % (cls.__name__, name) for p in pats):
                 suite.addTest(cls(name))
