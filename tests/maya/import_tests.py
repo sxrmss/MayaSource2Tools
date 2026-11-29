@@ -92,3 +92,36 @@ class ImportTests(unittest.TestCase):
             cmds.parent(m, grp)
             hw._set_str(cmds.ls(grp + "|" + nm, long=True)[0], hw.ATTR_MESH, nm)
         self.assertEqual(hw.prop_meshes(grp), {"pillow", "balloon"})
+
+
+class OldMayaApiTests(unittest.TestCase):
+    """Maya 2023 has no maya.api.OpenMayaAnim.MFnIkJoint: joints must be built and read without it."""
+
+    def setUp(self):
+        cmds.file(new=True, force=True)
+
+    def test_joints_without_mfnikjoint(self):
+        import math
+        import maya.api.OpenMaya as om
+        import maya.api.OpenMayaAnim as oma
+        from source2_tools import scene
+        from source2_tools.maya_io import convert, importer
+        s, c = math.sin(math.radians(20)), math.cos(math.radians(20))
+        sk = scene.Skeleton([scene.Bone("pelvis", -1, (0, 0, 40), (0, 0, s, c)),
+                             scene.Bone("spine_0", 0, (0, 0, 10), (s, 0, 0, c))])
+        saved = oma.__dict__.pop("MFnIkJoint", None)
+        try:
+            paths = importer.create_joints(sk)
+            for b, p in zip(sk.bones, paths):
+                self.assertEqual(cmds.nodeType(p), "joint")
+                want = om.MQuaternion(*convert.quat_to_maya(b.rotation)).normal()
+                got = importer.joint_orient(p)
+                self.assertTrue(got.isEquivalent(want, 1e-5) or got.isEquivalent(want.negateIt(), 1e-5), (p, got))
+                t = cmds.getAttr(p + ".translate")[0]
+                for a, e in zip(t, convert.pos_to_maya(b.position)):
+                    self.assertAlmostEqual(a, e, places=4)
+            self.assertEqual(cmds.listRelatives(paths[1], parent=True, fullPath=True)[0], paths[0])
+            self.assertEqual(cmds.getAttr(paths[0] + ".rotate")[0], (0.0, 0.0, 0.0))
+        finally:
+            if saved is not None:
+                setattr(oma, "MFnIkJoint", saved)

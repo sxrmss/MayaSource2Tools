@@ -292,8 +292,7 @@ def apply_animation(anim, root_joint, mode="game", strip_root_motion=False, star
             sel.add(j)
             dag = sel.getDagPath(0)
             fn = om.MFnTransform(dag)
-            ik = oma.MFnIkJoint(dag)
-            o = ik.orientation().asQuaternion()
+            o = importer.joint_orient(dag)
             jo_inv = _qconj((o.x, o.y, o.z, o.w))
             order = _ROT_ORDERS.get(int(fn.rotationOrder()) - 1, om.MEulerRotation.kXYZ)
             is_root = bname.lower() in roots
@@ -333,7 +332,7 @@ def apply_animation(anim, root_joint, mode="game", strip_root_motion=False, star
             animated = False
             for k, axis in enumerate("XYZ"):
                 vals = [e[k] for e in eul]
-                plug = ik.findPlug("rotate" + axis, False)
+                plug = fn.findPlug("rotate" + axis, False)
                 if _is_const(vals, _EPS_R):
                     plug.setDouble(vals[0])
                 else:
@@ -343,7 +342,7 @@ def apply_animation(anim, root_joint, mode="game", strip_root_motion=False, star
             if do_t:
                 for k, axis in enumerate("XYZ"):
                     vals = [t[k] for t in tr]
-                    plug = ik.findPlug("translate" + axis, False)
+                    plug = fn.findPlug("translate" + axis, False)
                     if _is_const(vals, _EPS_T):
                         plug.setDouble(vals[0])
                     else:

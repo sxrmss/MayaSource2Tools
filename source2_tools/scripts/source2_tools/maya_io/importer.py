@@ -106,6 +106,35 @@ def existing_joint_index(root=None):
     return idx
 
 
+_JO = ("jointOrientX", "jointOrientY", "jointOrientZ")
+
+
+def new_joint(parent, name, translate, orient):
+    """Create a joint under ``parent`` (MObject, kNullObj = world) with local ``translate`` (MVector) and
+    ``orient`` (MQuaternion) as its jointOrient.  Returns the MObject.
+
+    Uses plain DAG / plug calls: ``maya.api.OpenMayaAnim.MFnIkJoint`` only exists in newer Maya releases."""
+    mod = om.MDagModifier()
+    obj = mod.createNode("joint", parent)
+    mod.doIt()
+    fn = om.MFnTransform(obj)
+    fn.setName(name)
+    fn.setTranslation(translate, om.MSpace.kTransform)
+    e = orient.asEulerRotation()          # jointOrient is always XYZ order
+    for attr, v in zip(_JO, (e.x, e.y, e.z)):
+        fn.findPlug(attr, False).setMAngle(om.MAngle(v))
+    return obj
+
+
+def joint_orient(node):
+    """jointOrient of a joint (MObject / MDagPath / name) as an MQuaternion."""
+    if isinstance(node, str):
+        node = sel_obj(node)
+    fn = om.MFnDependencyNode(node.node() if isinstance(node, om.MDagPath) else node)
+    x, y, z = (fn.findPlug(a, False).asMAngle().asRadians() for a in _JO)
+    return om.MEulerRotation(x, y, z, om.MEulerRotation.kXYZ).asQuaternion()
+
+
 def create_joints(skeleton, parent_obj=None, merge=False, merge_root=None):
     """Create joints for ``skeleton`` (scene.Skeleton).  Returns list of full dag path strings
     (index == bone index)."""
@@ -123,11 +152,8 @@ def create_joints(skeleton, parent_obj=None, merge=False, merge_root=None):
                 objs[i] = sel_obj(hit)
                 continue
         par = root_parent if b.parent < 0 else (objs[b.parent] or root_parent)
-        fn = oma.MFnIkJoint()
-        jobj = fn.create(par)
-        fn.setName(maya_name(b.name, "joint"))
-        fn.setTranslation(om.MVector(*convert.pos_to_maya(b.position)), om.MSpace.kTransform)
-        fn.setOrientation(om.MQuaternion(*convert.quat_to_maya(b.rotation)).normal())
+        jobj = new_joint(par, maya_name(b.name, "joint"), om.MVector(*convert.pos_to_maya(b.position)),
+                         om.MQuaternion(*convert.quat_to_maya(b.rotation)).normal())
         objs[i] = jobj
         paths[i] = om.MDagPath.getAPathTo(jobj).fullPathName()
         new_idx.append(i)

@@ -312,6 +312,9 @@ class HeroPickerWindow(ToolWindow):
         def go():
             from . import commands
             res = commands.import_hero(code, log=self.log, progress=self.set_progress, interactive=False)
+            if not res:
+                self.lbl.setText("Import failed, see the log")
+                return None
             self.lbl.setText("Imported %s" % res["group"].split("|")[-1])
             return res
         self.run("import hero " + code, go)

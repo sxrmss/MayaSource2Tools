@@ -381,3 +381,17 @@ def test_integration_custom_pbr_material(tmp_path):
     shdir = os.path.join(res.game_dir, "shaders", "vfx")
     assert os.path.isfile(os.path.join(shdir, "pbr_pc_50_features.vcs"))
     assert not os.path.exists(os.path.join(shdir, "pbr.ini"))
+
+
+def test_no_api_classes_missing_from_maya_2023():
+    """maya.api.OpenMayaAnim.MFnIkJoint doesn't exist in Maya 2023; the plug-in must not use it."""
+    import re
+    root = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "source2_tools")
+    hits = []
+    for dirpath, _dirs, files in os.walk(root):
+        for f in files:
+            if f.endswith(".py"):
+                p = os.path.join(dirpath, f)
+                if re.search(r"\.MFnIkJoint\s*\(", open(p, encoding="utf-8").read()):
+                    hits.append(p)
+    assert not hits, hits
