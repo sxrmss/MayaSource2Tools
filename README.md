@@ -1,91 +1,266 @@
 # Source2 Tools for Maya
 
-Source 2 tools for Maya 2023 – 2027, built for modding Deadlock. Import a hero, swap in your own model,
-fit the hero skeleton and weight it, preview the hero's animations, then build and install the mod, all inside Maya.
+Make Deadlock model swaps without leaving Maya.
 
-| Maya | Python | Qt | Status |
-|------|--------|----|--------|
-| 2023 / 2024 | 3.9 / 3.10 | PySide2 | supported (code + tests verified on Python 3.9) |
-| 2025 / 2026 / 2027 | 3.11 / 3.13 | PySide6 | supported (tested on 2027) |
+Bring in a hero, drop your own model next to it, fit the skeleton, sort out the weights, watch it run through the
+hero's real animations, then hit **Build**. The mod lands straight in your Deadlock folder, ready to play.
 
-## What it does
-* **Import**: Deadlock heroes (decompiled automatically with Source2Viewer, with their real textures), `.dmx`
-  (Source 2 / Source 1), `.smd`, and compiled Source 1 / Garry's Mod `.mdl` models with their `.vtf` textures.
-  Also available under **File → Import / Export**.
-* **Skeleton fitting**: the hero skeleton (same bones, names, hierarchy) is fitted *into* your model, so the mesh keeps
-  its authored shape. Auto-fit through a bone map (ValveBiped → Deadlock preset included), then fine-tune: snap joint
-  to selected components, mirror L↔R, reset joint, x-ray joints, hide helper bones.
-* **Bind & weights**: bind by retargeting the model's own weights, by transferring from the hero mesh, or Maya auto-bind;
-  Rebind (keep weights) after moving joints; paint / mirror / smooth / prune / hammer / copy-paste weights.
-* **Animations**: browse all of the hero's in-game animation clips (Graves: 321) and play them on your fitted model,
-  either *game-accurate* (bones exactly where Deadlock puts them) or *rotation-only*; playblast previews.
-* **Textures & UVs**: per-material texture slots and Deadlock settings (alpha test, double sided, roughness, metalness,
-  outline colour/strength, rim light, self-illum), hero reference textures, UV editor, UV snapshot export for painting,
-  checker preview, and UV/texture checks that select the problem faces.
-* **Validate**: unknown bones, >4 influences, unnormalized weights, missing UVs or materials, bind pose. Clicking an issue selects the problem components.
-* **Build mod**: exports DMX, writes Deadlock hero materials (`pbr.vfx`, NPR toon lighting + outline) from your
-  Maya shaders (color / normal / alpha), edits the hero `.vmdl` (keeping skeleton, animations, hitboxes,
-  camera attachments), compiles with the CS2 Workshop Tools compiler, and packs a `pakNN_dir.vpk`.
-* **Install / uninstall** into `Deadlock/game/citadel/addons`. It always picks a free pak slot and never overwrites
-  or removes another mod's pak. Our paks carry a marker file.
+<p align="center"><img src="images/ingame_close.jpg" width="440"> <img src="images/ingame_back.jpg" width="440"></p>
+<p align="center"><i>A low-poly fan model swapped onto Rem, made with this plugin, running in game with all of Rem's animations and props.</i></p>
 
-## Requirements
-1. **Deadlock** (Steam).
-2. **Counter-Strike 2 + CS2 Workshop Tools** (Steam → Library → Tools → *Counter-Strike 2 Workshop Tools*).
-   This provides `resourcecompiler.exe`; Deadlock doesn't ship one.
-3. **Source2Viewer CLI** (free, open source): https://github.com/ValveResourceFormat/ValveResourceFormat/releases
-   (`cli-windows-x64.zip`). Point the plugin's *Setup* tab at `Source2Viewer-CLI.exe`, or drop it in `source2_tools/bin/`.
-4. `gameinfo.gi` must mount `citadel/addons`. Deadlock Mod Manager already does this, and the plugin offers to patch it (with a backup).
+---
 
-## Install (drag & drop)
-1. Copy the `source2_tools` folder somewhere permanent.
-2. Drag `source2_tools/install/drag_and_drop_install.mel` into the Maya viewport.
-3. A **Source2** shelf tab and a **Source2** menu appear (the plugin auto-loads on the next start).
+## What you need
 
-## The Source2 shelf
-Buttons in workflow order (right-click a button with a corner mark for its options):
+- **Maya 2023 or newer** (tested up to 2027)
+- **Deadlock** from Steam
+- **Counter-Strike 2 Workshop Tools**. They're free: in Steam go to *Library → Tools*, find *Counter-Strike 2 Workshop Tools* and install it.
+  Deadlock doesn't come with the tool that turns your model into game files, so we borrow the one from CS2.
 
-| Group | Buttons |
+That's it. Everything else is included in the download.
+
+## Installing
+
+1. Unzip the download somewhere it can stay (not your Downloads folder, since Maya loads it from there every time).
+2. Open Maya and drag **`source2_tools/install/drag_and_drop_install.mel`** onto the viewport.
+3. Click **Install shelf** when it asks.
+
+You'll get a new **Source2** shelf tab and a **Source2** menu at the top of Maya. It loads by itself from now on.
+
+To remove it later: **Source2 menu → Uninstall Source2 Tools…**, then restart Maya.
+
+---
+
+## The shelf
+
+![The Source2 shelf](images/shelf.png)
+
+Every button is in the order you'll use it, left to right. The colours group them:
+
+| Colour | Buttons | What they're for |
+|---|---|---|
+| Grey | SET, HUB | Settings and the optional all-in-one panel |
+| Blue | HERO, MDL, TEX | Bringing things in |
+| Orange | FIT, SNAP, L>R, R>L, RESET, XRAY, HIDE | Fitting the skeleton |
+| Green | BIND, REB, PAINT, MIR, SMTH, PRUN, HAM, COPY, PASTE | Weights |
+| Yellow | VALID, UV, TEX | Checking your work and textures |
+| Purple | ANIM, POSE | Previewing animations |
+| Red | BUILD, MODS | Making and managing your mod |
+
+Buttons with a little triangle in the corner have extra options: **right-click** them.
+Everything on the shelf is also in the **Source2** menu, with the same names.
+
+---
+
+## Tutorial: your first model swap
+
+We'll swap a little low-poly character onto Rem, but it works the same for every hero.
+
+### 1. First time only: check your settings (SET)
+
+<img src="images/settings_window.png" width="460">
+
+Click **SET**, then **Auto-detect**. It finds Deadlock and the CS2 tools on its own. If something stays empty,
+click the **…** button and point it at the folder yourself. Hit **Save** and you never have to do this again.
+
+### 2. Bring in the hero (HERO)
+
+<table><tr>
+<td><img src="images/hero_picker.png" width="300"></td>
+<td><img src="images/hero_imported.png" width="300"></td>
+</tr></table>
+
+Click **HERO**, type a name, double-click the hero. The first time takes a minute while it pulls the hero out of the
+game files. After that it's instant.
+
+Want to see the hero with their real colours? Click the blue **TEX** button.
+
+The hero is here as a reference: their size, their pose and their skeleton. You won't change the hero itself.
+
+### 3. Bring in your model (MDL)
+
+![Your model next to the hero](images/model_next_to_hero.png)
+
+Click **MDL** and pick your model. It takes **`.fbx`**, **`.obj`**, Maya files (`.ma` / `.mb`), Garry's Mod / Source
+models (`.mdl`, with their textures), `.smd` and `.dmx`.
+
+It sorts out the annoying stuff for you:
+
+- **Any rig works.** Blender (`upper_arm.L`), Mixamo (`LeftArm`), Source (`ValveBiped`) or short names like `armu.l`: it
+  figures out which bone is the hip, spine, arms, legs, head, ears and tail.
+- **Missing textures get found.** Downloaded FBX files often point at someone else's computer. It looks for the
+  texture next to the model instead.
+- **Props come along.** Loose pieces like a staff or a hat get attached to the nearest bone so they move with the model.
+- **Any size, any direction.** A model that's huge, tiny, below the floor or facing backwards gets fixed automatically.
+  Even rigs with left and right mixed up in the bone names get spotted (it checks which way the shoes point).
+
+Already have the model open in Maya? Select it and use **Source2 menu → Advanced → Use selected meshes as custom
+model**.
+
+By default your model gets turned to face the same way as the hero and scaled to the hero's height. Its shape
+isn't touched here, only its overall size. If you'd rather keep its exact size, right-click **MDL** and choose
+*import as authored*.
+
+> **Why match the size?** In game, the joints move to wherever the hero's animations put them. If your model is
+> much bigger or smaller than the hero, it stretches at the joints. Same size = clean animations.
+
+### 4. Fit the skeleton (FIT)
+
+<table><tr>
+<td><img src="images/skeleton_fitted.png" width="360"></td>
+<td><img src="images/rig_window.png" width="300"></td>
+</tr></table>
+
+Click **FIT**. A copy of the hero's skeleton gets placed inside your model: hips in the hips, elbows in the elbows,
+and so on. Your model stays exactly as it is. The skeleton is what moves to fit it.
+
+Then check the joints and nudge any that are off:
+
+- **SNAP**: select some vertices (say, around the elbow), then shift-select a joint and click SNAP. The joint jumps to the middle of those vertices.
+- **L>R / R>L**: fixed one arm? Copy it to the other side.
+- **RESET**: put a joint back where FIT placed it.
+- **XRAY**: see the joints through the model.
+- **HIDE**: hides the extra helper joints so you only see the main ones.
+
+> Move joints, but don't rename, delete or re-parent them. The game needs every joint, with the same names.
+> **VALID** warns you if something's off.
+
+### 5. Weights (BIND and friends)
+
+![Weights of the head](images/weights_heatmap.png)
+
+*Above: how much the head joint moves each part of the model (red = fully, blue = not at all).*
+
+Click **BIND** to attach your model to the fitted skeleton. Right-click it to choose how:
+
+- **Use the model's own weights** (default): if your model came with a skeleton, its weights are carried over. Usually the best start.
+- **Copy from the hero**: borrows the weights from the hero's body.
+- **Maya auto-weights**: let Maya guess from scratch.
+
+**BIND also gives your model the hero's limb lengths** (right-click to turn it off). In Deadlock every joint sits
+where the hero's own animations put it, so if your model's arms are longer than the hero's, the forearm would end up
+floating away from the upper arm. BIND stretches or shortens each part along its bone so everything stays joined
+(you can see it in the ANIM pictures below).
+
+Your model will end up with the hero's proportions (a lanky model on a short hero gets shorter legs, for example).
+That's the price of using the hero's animations.
+
+**Your own weapon.** Got a staff, sword or wand? Select it after BIND, right-click **BIND** and pick
+*Use selected meshes as the hero's weapon*. It goes where the hero's weapon goes (in their hand, with their weapon
+effects), and Build replaces the hero's weapon with it. In the bind pose it sits at the hero's feet, that's normal:
+the animations put it in the hand.
+
+Then clean up:
+
+| Button | Does |
 |---|---|
-| Setup | **SET** settings (paths) · **HUB** optional docked panel with everything |
-| Import | **HERO** import hero · **MDL** import model (.mdl/.smd/.dmx) · **TEX** hero reference textures |
-| Rig | **FIT** fit skeleton · **SNAP** joint to selection · **L>R / R>L** mirror · **RESET** joint · **XRAY** joints · **HIDE** helper bones |
-| Weights | **BIND** (retarget / hero transfer / auto) · **REB** rebind keep weights · **PAINT** · **MIR** mirror · **SMTH** · **PRUN** · **HAM** · **COPY / PASTE** |
-| Check | **VALID** validate · **UV** snapshot · **TEX** textures & UVs window |
-| Animate | **ANIM** animation browser · **POSE** back to bind pose |
-| Build | **BUILD** build mod · **MODS** installed mods / uninstall |
+| **REB** | Moved joints after binding? Rebind without losing your weights. |
+| **PAINT** | Opens Maya's Paint Skin Weights tool. |
+| **MIR** | Mirror weights from one side to the other. |
+| **SMTH** | Smooth the weights on the selected vertices. |
+| **PRUN** | Remove tiny leftover weights. The game allows max 4 joints per vertex, and this keeps you under that. |
+| **HAM** | Fix weird vertices using their neighbours. |
+| **COPY / PASTE** | Copy weights from one vertex and paste them onto others. |
 
-## Model swap, step by step
-1. **HERO** → pick a hero (e.g. *Graves (necro)*). It decompiles once and caches; **TEX** shows its real textures.
-2. **MDL** → your model. Right-click: *fit to hero* (uniform scale + facing, recommended) or *import as authored*.
-3. **FIT** → the hero skeleton is copied to `<hero>_fit` and fitted into your model. Check joints sit at elbows, knees,
-   wrists; adjust with **SNAP** (select vertices, then the joint), **L>R**, **RESET**. **HIDE** removes helper-bone clutter.
-4. **BIND** → weights onto the fitted skeleton (mesh never re-posed). After moving joints use **REB**.
-   Paint and clean up with **PAINT**, **MIR**, **SMTH**, **PRUN**.
-5. **ANIM** → play the hero's clips on your model to check deformation (game-accurate mode = what you'll see in game).
-6. **VALID**, then **BUILD** → mod name, meshes to replace (weapons stay), *Install to Deadlock*. Launch Deadlock, pick the hero.
+### 6. Watch it move (ANIM)
 
-Tips
-* Only move the joints of the fitted skeleton (`<hero>_fit`); never rename, delete or re-parent them (validation reports it).
-* Max 4 influences per vertex (the wizard prunes and normalizes).
-* Your model keeps its authored shape (only a uniform scale to hero proportions is applied). In game the joints follow the hero's
-  animations, so scale roughly matches the hero. Check elbows and knees with a quick pose test of the fitted joints.
-* Every Maya shader becomes one Deadlock material. Use a file texture on Color, optionally a bump2d/normal map.
-  Alpha test is automatic when the colour texture really has transparency; override it per material in **Textures & UVs**.
-* In game, bones land where the hero's animations put them (verified), so uniform-scaling your model to roughly the
-  hero's size minimises stretching at joints. The animation browser's *game-accurate* mode shows exactly that.
+<table><tr>
+<td><img src="images/anim_window.png" width="300"></td>
+<td><img src="images/anim_run.png" width="250"></td>
+<td><img src="images/anim_ability.png" width="250"></td>
+</tr></table>
 
-## Worked example: Graves ← "Death Devil" (GMod model)
-`examples/graves_deathdevil/` reproduces the reference mod headless:
-```
-mayapy examples/graves_deathdevil/step1_maya_swap.py     # import, fit, retarget, save .ma
-mayapy examples/graves_deathdevil/step2_build_mod.py     # materials, vmdl, compile, VPK (add --install)
-mayapy examples/graves_deathdevil/render_previews.py     # bind + stress-pose renders
-```
-Verified in game: the swapped model loads as Graves and animates with his animation graph, his weapon/hand
-effects attach correctly, and the console log shows no new errors versus vanilla.
+This is the fun part. Click **ANIM**, search for a clip (`run`, `idle`, `melee`, `ability`…), click **Load selected
+clip**, then **Play**. Every animation the hero has in the game is there, often 300 or more per hero.
 
-## Development
-* Architecture & format notes: `docs/ARCHITECTURE.md`, research in `research/`.
-* Tests: `python -m pytest tests -m "not slow"` (formats/pipeline), `mayapy tests/maya/run_tests.py` (Maya side),
-  `python -m pytest tests -m slow` (real compiler). In-game harness: `python tools/ingame_test.py --vpk <pak> --label x`.
+- **Game-accurate** shows exactly what you'll see in Deadlock. Use this one to check your weights.
+- **Rotation only** keeps your model's own proportions, which is handy for spotting weight problems in isolation.
+- **Playblast preview** records a quick video you can share.
+
+When you're done, click **POSE** to snap back to the starting pose.
+
+### 7. Textures and UVs (yellow TEX)
+
+<table><tr>
+<td><img src="images/textures_window.png" width="420"></td>
+<td><img src="images/model_textured.png" width="230"></td>
+</tr></table>
+
+Every material on your model gets listed with its textures. Each Maya material becomes one in-game material,
+using the texture plugged into its **Color** (and a normal map if you have one).
+
+For each material you can tweak how it looks in Deadlock: **transparency** (cut-outs for hair, lace, etc.),
+**double-sided**, **shine**, **metal**, **outline colour**, **rim light** and **glow**. Transparency is switched on
+automatically when a texture actually has see-through parts.
+
+**UV tools** tab:
+
+<img src="images/textures_uv_page.png" width="420">
+
+- **Open UV Editor** on whatever you've selected.
+- **Export UV snapshot**: saves the UV layout as a PNG to paint over in Photoshop or similar.
+- **Checker preview**: puts a checker pattern on the model so stretched or squished UVs jump out. Click again to turn it off.
+
+**Checks** tab:
+
+<img src="images/textures_checks_page.png" width="420">
+
+Click **Check all** for a list of UV and texture problems: faces with no UVs, squashed UVs, overlaps, missing
+textures and so on. Pick a problem and click **Select flagged faces** to see exactly where it is.
+
+> In the picture it flags "zero-area UV faces". That's on purpose for this model: it's coloured with a tiny palette
+> texture, so every face points at a single colour. Warnings are things to look at, not always things to fix.
+
+### 8. Check everything (VALID)
+
+<img src="images/validate_window.png" width="420">
+
+Click **VALID** before you build. It catches the stuff that would break the mod: missing or renamed joints,
+too many joints on a vertex, missing UVs or materials, and so on. Click any line to select the problem
+area in the scene. Red means fix it; info lines are just good to know.
+
+### 9. Build and play (BUILD)
+
+<img src="images/build_window.png" width="360">
+
+Click **BUILD**:
+
+1. Give your mod a name.
+2. Tick which hero parts to replace: usually the body, clothes and heads. Leave ability props unticked
+   (Rem's pillow and balloon, for example) so the hero keeps them. The weapon is ticked for you when you gave
+   the model its own weapon, otherwise the hero keeps theirs.
+3. Leave **Install into Deadlock** ticked.
+4. Click **Build**.
+
+It handles all the boring stuff: textures, materials, the model, and packing it into a mod file in your Deadlock
+addons folder. The hero keeps all their animations, abilities, hitboxes and effects.
+
+Start Deadlock, pick the hero, and there's your model.
+
+**MODS** shows the mods installed in your Deadlock folder, and lets you remove the ones you made with this plugin.
+It never touches or overwrites anyone else's mods.
+
+> **First build, heads-up:** Deadlock needs a small setting to load mods. If you already use a mod manager it's
+> done already. If not, the plugin offers to set it up for you (and keeps a backup).
+
+---
+
+## The Hub (optional)
+
+Prefer one panel over a shelf? Click **HUB** to get every tool in a single dockable panel with tabs.
+Same tools, different layout. Use whichever you like.
+
+## Tips
+
+- **Size matters.** Keep your model close to the hero's height (the default import does this for you).
+- **Check elbows and knees first.** Most problems show up there. Play a run and a melee clip in **ANIM**.
+- **Max 4 joints per vertex.** **PRUN** sorts it out, and **BIND** already does it for you.
+- **Something went wrong?** Read the message that pops up. The full details are in Maya's Script Editor, so copy that when asking for help.
+
+## Known limitations
+
+- Some animations are "layers" that sit on top of others in game. In the preview they play on their own, so they can look a bit odd.
+- Maya's auto-weights are only a starting point. Expect to paint a bit.
+- Your model takes on the hero's limb lengths (see BIND). Pick a hero whose build is close to your model's for the
+  best look.
+- Tested on Windows.
