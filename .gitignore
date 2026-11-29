@@ -11,3 +11,9 @@ research/ingame/*.log
 research/ingame/_vpk/
 research/ingame/_probe*/
 dist/
+
+# local-only working folders (kept on disk, not part of the repo)
+docs/
+examples/
+research/
+/install/
