@@ -86,6 +86,21 @@ class CommandTests(unittest.TestCase):
         with self.assertRaises(commands.UserError):
             commands.mirror_lr()
 
+    def test_import_model_fbx_without_hero(self):
+        # with no hero in the scene the MODEL button imports as authored; FBX must work there too, not only .mdl
+        import tempfile
+        cmds.file(new=True, force=True)
+        if not cmds.pluginInfo("fbxmaya", query=True, loaded=True):
+            cmds.loadPlugin("fbxmaya", quiet=True)
+        path = os.path.join(tempfile.mkdtemp(prefix="s2t_fbx_"), "cube.fbx").replace("\\", "/")
+        cmds.select(cmds.polyCube(name="fbxCube")[0])
+        cmds.file(path, force=True, exportSelected=True, type="FBX export")
+        cmds.file(new=True, force=True)
+        self.assertIsNone(commands.hero_group(False))
+        res = commands.import_model(path=path)
+        self.assertEqual(len(res["meshes"]), 1)
+        self.assertEqual(len(menu.import_path(path)["meshes"]), 1)
+
     def test_fit_skeleton_autofits(self):
         r = commands.fit_skeleton()
         self.assertTrue(r["created"])

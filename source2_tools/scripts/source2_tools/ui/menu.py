@@ -12,8 +12,6 @@ MENU_NAME = "Source2ToolsMainMenu"
 LABEL = "Source2"
 MAIN_WINDOW = "MayaWindow"
 
-_LOADERS = {".dmx": ("dmx_model", "load_scene"), ".smd": ("smd", "read_smd"), ".mdl": ("mdl", "load_scene")}
-
 
 # --------------------------------------------------------------------------- helpers
 def _msg(text):
@@ -62,11 +60,9 @@ def _sel_mesh_and_joint():
 
 # --------------------------------------------------------------------------- actions
 def import_path(path, options=None):
-    """Load a DMX/SMD/MDL file and import it.  Returns the importer result dict."""
-    from ..maya_io import importer
-    ext = os.path.splitext(path)[1].lower()
-    mod, fn = _LOADERS[ext]
-    scene = getattr(importlib.import_module("source2_tools.formats." + mod), fn)(path)
+    """Load a model (.mdl/.smd/.dmx/.fbx/.obj/.ma/.mb) and import it as authored.  Returns the importer result dict."""
+    from ..maya_io import hero_workflow, importer
+    scene = hero_workflow.load_custom_scene(path)
     opts = {"name": os.path.splitext(os.path.basename(path))[0]}
     opts.update(options or {})
     res = importer.import_scene(scene, opts)
@@ -76,7 +72,7 @@ def import_path(path, options=None):
 
 
 def import_model_file():
-    path = _file_dialog(1, "Import model", "Source models (*.dmx *.smd *.mdl);;All files (*.*)")
+    path = _file_dialog(1, "Import model", "Models (*.mdl *.smd *.dmx *.fbx *.obj *.ma *.mb);;All files (*.*)")
     return import_path(path) if path else None
 
 
@@ -312,7 +308,7 @@ def build_menu():
     _item("Export DMX...", export_dmx, m)
     cmds.menuItem(divider=True, parent=m)
     sub = cmds.menuItem(label="Advanced", subMenu=True, parent=m, tearOff=True)
-    _item("Import DMX / SMD / MDL file (as authored)...", import_model_file, sub)
+    _item("Import model file (as authored)...", import_model_file, sub)
     _item("Rig & Weights window", rig_window, sub)
     _item("2. Use selected meshes as custom model", swap_use_selected, sub)
     _item("3. One-step fit skeleton and retarget (wizard)", swap_retarget, sub)

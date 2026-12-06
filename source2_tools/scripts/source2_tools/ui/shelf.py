@@ -39,7 +39,7 @@ LAYOUT = [
         Btn("import_hero", "Import Hero", "Import Hero: pick a Deadlock hero from a searchable list and import it",
             "c.import_hero_picker()"),
         Btn("import_model", "Import Model",
-            "Import Model: load a .mdl / .smd / .dmx (right-click: fit it to the hero or import as authored)",
+            "Import Model: load a .fbx / .obj / .ma / .mb / .mdl / .smd / .dmx (right-click: fit it to the hero or import as authored)",
             "c.import_model()", None,
             (Opt("Fit to hero (auto rotate / scale / move)", "c.set_option('s2_import_fit', 1)", "s2_import_fit", 1),
              Opt("Import as authored", "c.set_option('s2_import_fit', 0)", "s2_import_fit", 0))),
