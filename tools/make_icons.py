@@ -34,7 +34,7 @@ ICONS = {
     "settings": ("setup", "SET", "gear"),
     "hub": ("setup", "HUB", "hub"),
     "import_hero": ("import", "HERO", "person_down"),
-    "import_model": ("import", "MDL", "cube_down"),
+    "import_model": ("import", "MODEL", "cube_down"),
     "hero_textures": ("import", "TEX", "checker"),
     "fit_skeleton": ("rig", "FIT", "skeleton"),
     "snap_joint": ("rig", "SNAP", "target"),

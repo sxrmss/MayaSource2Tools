@@ -50,7 +50,7 @@ Every button is in the order you'll use it, left to right. The colours group the
 | Colour | Buttons | What they're for |
 |---|---|---|
 | Grey | SET, HUB | Settings and the optional all-in-one panel |
-| Blue | HERO, MDL, TEX | Bringing things in |
+| Blue | HERO, MODEL, TEX | Bringing things in |
 | Orange | FIT, SNAP, L>R, R>L, RESET, XRAY, HIDE | Fitting the skeleton |
 | Green | BIND, REB, PAINT, MIR, SMTH, PRUN, HAM, COPY, PASTE | Weights |
 | Yellow | VALID, UV, TEX | Checking your work and textures |
@@ -87,11 +87,11 @@ Want to see the hero with their real colours? Click the blue **TEX** button.
 
 The hero is here as a reference: their size, their pose and their skeleton. You won't change the hero itself.
 
-### 3. Bring in your model (MDL)
+### 3. Bring in your model (MODEL)
 
 ![Your model next to the hero](images/model_next_to_hero.png)
 
-Click **MDL** and pick your model. It takes **`.fbx`**, **`.obj`**, Maya files (`.ma` / `.mb`), Garry's Mod / Source
+Click **MODEL** and pick your model. It takes **`.fbx`**, **`.obj`**, Maya files (`.ma` / `.mb`), Garry's Mod / Source
 models (`.mdl`, with their textures), `.smd` and `.dmx`.
 
 It sorts out the annoying stuff for you:
@@ -108,8 +108,8 @@ Already have the model open in Maya? Select it and use **Source2 menu → Advanc
 model**.
 
 By default your model gets turned to face the same way as the hero and scaled to the hero's height. Its shape
-isn't touched here, only its overall size. If you'd rather keep its exact size, right-click **MDL** and choose
-*import as authored*.
+isn't touched here, only its overall size. If you'd rather keep its exact size, right-click **MODEL** and choose
+*import as authored*. With no hero in the scene, the model is always imported as authored.
 
 > **Why match the size?** In game, the joints move to wherever the hero's animations put them. If your model is
 > much bigger or smaller than the hero, it stretches at the joints. Same size = clean animations.
